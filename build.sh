@@ -57,4 +57,41 @@ print('patched build.sh host tools')
 PY2
 fi
 
+# Patch make-bootimage.sh: header v2 fails when DTB is empty; make dtb arg conditional.
+if ! grep -q "Halium port: dtb optional" build/make-bootimage.sh; then
+python3 - <<'PY3'
+p='build/make-bootimage.sh'
+s=open(p).read()
+old='''if [ "$deviceinfo_bootimg_header_version" -eq 2 ]; then
+    EXTRA_ARGS+=" --dtb $DTB --dtb_offset $deviceinfo_flash_offset_dtb"
+fi'''
+new='''if [ "$deviceinfo_bootimg_header_version" -eq 2 ]; then
+    # Halium port: dtb optional guard (avoid empty --dtb arg)
+    if [ -z "$DTB" ]; then
+        DTB="$(find "$KERNEL_OBJ/arch/$ARCH/boot/dts/qcom" -maxdepth 1 \( -name 'sm6150-idp.dtb' -o -name 'sdmmagpie-idp.dtb' -o -name 'xiaomi-sdmmagpie.dtb' -o -name 'sm6150.dtb' -o -name 'sdmmagpie.dtb' \) 2>/dev/null | head -1)"
+        [ -z "$DTB" ] && DTB="$(find "$KERNEL_OBJ/arch/$ARCH/boot/dts/qcom" -maxdepth 1 -name '*.dtb' 2>/dev/null | head -1)"
+    fi
+    if [ -n "$DTB" ]; then
+        EXTRA_ARGS+=" --dtb $DTB --dtb_offset $deviceinfo_flash_offset_dtb"
+    fi
+fi'''
+if old in s:
+    s=s.replace(old,new)
+old2='''    if [ "$deviceinfo_bootimg_header_version" -ge 2 ]; then
+        EXTRA_ARGS+=" --header_version 2 --dtb $DTB --dtb_offset $deviceinfo_flash_offset_dtb"
+    fi'''
+new2='''    if [ "$deviceinfo_bootimg_header_version" -ge 2 ]; then
+        if [ -n "$DTB" ]; then
+            EXTRA_ARGS+=" --header_version 2 --dtb $DTB --dtb_offset $deviceinfo_flash_offset_dtb"
+        else
+            EXTRA_ARGS+=" --header_version 2"
+        fi
+    fi'''
+if old2 in s:
+    s=s.replace(old2,new2)
+open(p,'w').write(s)
+print('patched make-bootimage.sh')
+PY3
+fi
+
 exec ./build/build.sh "$@"
