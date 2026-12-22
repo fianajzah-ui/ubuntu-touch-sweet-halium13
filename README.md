@@ -16,8 +16,9 @@ Fungsi lain (telepon, kamera, sensor, dsb.) **bukan target tahap ini**.
 - **Perangkat:** Xiaomi Redmi Note 10 Pro (Global) / Pro Max (India `sweetin`), codename `sweet`.
 - **SoC:** Qualcomm SM7150-AC Snapdragon 732G (`sm6150` platform), GPU Adreno 618.
 - **Basis vendor:** MIUI 14 Android 13 (firmware/vendor Android 13).
-  - Contoh paket firmware (Global): `V14.0.9.0.TKFMIXM` (MIUI 14, Android 13).
-  - Lihat tabel "before install" di LineageOS wiki sweet untuk varian region lain (EEA/RU/TR/ID/TW/India).
+  - **Basis yang dicatat untuk port ini:** Indonesia `V14.0.x.TKFIDXM` (MIUI 14, Android 13) — sesuai perangkat target.
+  - Referensi paket (Indonesia): `V14.0.2.0.TKFIDXM` (`miui_SWEETIDGlobal_V14.0.2.0.TKFIDXM_df828d33c5_13.0.zip`).
+  - Varian region lain (Global/EEA/RU/TR/TW/India) juga Android 13 MIUI 14; lihat tabel "before install" di LineageOS wiki sweet.
 - **Layer Halium:** Halium 13 (kompatibel dengan vendor Android 13).
 - **Kernel:** Linux 4.14 (sm6150 vendor kernel).
 

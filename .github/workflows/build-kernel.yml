@@ -1,0 +1,169 @@
+name: Build sweet kernel (Halium 13 foundation)
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    env:
+      KERNEL_REPO: https://github.com/LineageOS/android_kernel_xiaomi_sm6150.git
+      KERNEL_REF: lineage-20
+      KERNEL_COMMIT: 749a9b6f6704202e61dea9981435107356db3cae
+      ARCH: arm64
+      CLANG_REPO: https://github.com/LineageOS/android_prebuilts_clang_kernel_linux-x86_clang-r416183b.git
+      CLANG_BRANCH: lineage-20.0
+      GCC64_REPO: https://github.com/LineageOS/android_prebuilts_gcc_linux-x86_aarch64_aarch64-linux-android-4.9.git
+      GCC64_BRANCH: lineage-19.1
+      GCC32_REPO: https://github.com/LineageOS/android_prebuilts_gcc_linux-x86_arm_arm-linux-androideabi-4.9.git
+      GCC32_BRANCH: lineage-19.1
+
+    steps:
+      - name: Checkout port repo
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            bc bison build-essential cpio curl flex git kmod \
+            libssl-dev libelf-dev libncurses5-dev python3 python-is-python3 \
+            unzip wget xz-utils zip dwarves rsync device-tree-compiler lld
+
+      - name: Clone toolchains
+        run: |
+          mkdir -p /home/runner/tools
+          git clone --depth=1 -b "$CLANG_BRANCH" "$CLANG_REPO" /home/runner/tools/clang
+          git clone --depth=1 -b "$GCC64_BRANCH" "$GCC64_REPO" /home/runner/tools/gcc64
+          git clone --depth=1 -b "$GCC32_BRANCH" "$GCC32_REPO" /home/runner/tools/gcc32
+          echo "CLANG_BIN=/home/runner/tools/clang/bin" >> $GITHUB_ENV
+          echo "GCC64_BIN=/home/runner/tools/gcc64/bin" >> $GITHUB_ENV
+          echo "GCC32_BIN=/home/runner/tools/gcc32/bin" >> $GITHUB_ENV
+
+      - name: Clone kernel source
+        run: |
+          git clone --depth=1 -b "$KERNEL_REF" "$KERNEL_REPO" /home/runner/kernel
+          cd /home/runner/kernel
+          echo "Kernel HEAD: $(git rev-parse HEAD)"
+          echo "Kernel subject: $(git log -1 --pretty=%s)"
+          # Verify expected commit
+          test "$(git rev-parse HEAD)" = "$KERNEL_COMMIT"
+
+      - name: Prepare halium config fragment
+        run: |
+          cp "$GITHUB_WORKSPACE/kernel/halium.config" /home/runner/kernel/arch/arm64/configs/vendor/halium.config
+          echo "Fragment copied:"
+          wc -l /home/runner/kernel/arch/arm64/configs/vendor/halium.config
+
+      - name: Generate merged .config
+        run: |
+          set -euxo pipefail
+          cd /home/runner/kernel
+          export PATH="$CLANG_BIN:$GCC64_BIN:$GCC32_BIN:$PATH"
+          export ARCH=arm64
+          export SUBARCH=arm64
+          export LLVM=1
+          export LLVM_IAS=1
+          export CC=clang
+          export CLANG_TRIPLE=aarch64-linux-gnu-
+          export CROSS_COMPILE=aarch64-linux-android-
+          export CROSS_COMPILE_ARM32=arm-linux-androideabi-
+
+          make O=out mrproper || true
+          # Base defconfig + sweet fragment + halium fragment
+          scripts/kconfig/merge_config.sh -O out -m \
+            arch/arm64/configs/vendor/sdmsteppe-perf_defconfig \
+            arch/arm64/configs/vendor/sweet.config \
+            arch/arm64/configs/vendor/halium.config
+          # Resolve deps / defaults
+          make O=out olddefconfig
+
+          echo "== Config merge complete =="
+          grep -E 'CONFIG_(SECURITY_APPARMOR|ANDROID_BINDER_DEVICES|NAMESPACES|CGROUPS|PSTORE|SYSVIPC)=' out/.config | head -40 || true
+
+      - name: Verify mandatory Halium config
+        id: checkcfg
+        run: |
+          set +e
+          cd /home/runner/kernel
+          bash "$GITHUB_WORKSPACE/scripts/check-halium-config.sh" out/.config | tee /home/runner/halium-config-check.txt
+          rc=${PIPESTATUS[0]}
+          echo "rc=$rc" >> $GITHUB_OUTPUT
+          exit 0
+
+      - name: Build kernel
+        run: |
+          set -euxo pipefail
+          cd /home/runner/kernel
+          export PATH="$CLANG_BIN:$GCC64_BIN:$GCC32_BIN:$PATH"
+          export ARCH=arm64
+          export SUBARCH=arm64
+          export LLVM=1
+          export LLVM_IAS=1
+          export CC=clang
+          export CLANG_TRIPLE=aarch64-linux-gnu-
+          export CROSS_COMPILE=aarch64-linux-android-
+          export CROSS_COMPILE_ARM32=arm-linux-androideabi-
+
+          make O=out KCFLAGS="-Wno-error" -j"$(nproc --all)" 2>&1 | tee /home/runner/build.log
+
+          echo "== Build outputs =="
+          ls -lah out/arch/arm64/boot/ || true
+          find out/arch/arm64/boot/dts -name '*.dtb' -maxdepth 3 | sort | tail -40 || true
+
+      - name: Collect artifacts
+        if: always()
+        run: |
+          mkdir -p /home/runner/artifacts/dtb
+          cd /home/runner/kernel
+          cp -v out/.config /home/runner/artifacts/config.final || true
+          cp -v /home/runner/halium-config-check.txt /home/runner/artifacts/ || true
+          cp -v /home/runner/build.log /home/runner/artifacts/ || true
+          # Kernel image
+          for f in Image.gz Image Image.gz-dtb Image-dtb; do
+            if [ -f "out/arch/arm64/boot/$f" ]; then
+              cp -v "out/arch/arm64/boot/$f" /home/runner/artifacts/
+            fi
+          done
+          # DTBs (sm6150/sweet relevant)
+          find out/arch/arm64/boot/dts -type f -name '*.dtb' -exec cp -v {} /home/runner/artifacts/dtb/ \; || true
+          # Summary
+          {
+            echo "# Build summary"
+            echo
+            echo "- Kernel repo: $KERNEL_REPO"
+            echo "- Kernel ref: $KERNEL_REF"
+            echo "- Kernel commit: $KERNEL_COMMIT"
+            echo "- Defconfig: vendor/sdmsteppe-perf_defconfig + vendor/sweet.config + halium.config"
+            echo
+            echo "## Artifact sizes"
+            ls -lah /home/runner/artifacts/ | sed 's/^/    /'
+            echo
+            echo "## DTB count"
+            find /home/runner/artifacts/dtb -type f -name '*.dtb' | wc -l | sed 's/^/    /'
+            echo
+            echo "## Config check"
+            echo '```'
+            cat /home/runner/halium-config-check.txt 2>/dev/null || echo "(no check report)"
+            echo '```'
+          } > /home/runner/artifacts/SUMMARY.md
+          cp -v /home/runner/artifacts/SUMMARY.md "$GITHUB_STEP_SUMMARY" || true
+
+      - name: Upload artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sweet-halium13-kernel-lineage20
+          path: /home/runner/artifacts
+          if-no-files-found: warn
+
+      - name: Fail if mandatory config check failed
+        if: always()
+        run: |
+          if [ "${{ steps.checkcfg.outputs.rc }}" != "0" ]; then
+            echo "Mandatory Halium config check failed (rc=${{ steps.checkcfg.outputs.rc }}). See halium-config-check.txt artifact."
+            exit 1
+          fi

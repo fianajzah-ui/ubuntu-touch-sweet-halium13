@@ -64,6 +64,10 @@ deviceinfo_kernel_cmdline="console=ttyMSM0,115200n8 earlycon=msm_geni_serial,0x8
 
 # --- Partitions / image layout ---
 # A-only device with dedicated recovery partition (non-A/B).
+# BoardConfig sweet: BOARD_BOOTIMAGE_PARTITION_SIZE=134217728, BOARD_RECOVERYIMAGE_PARTITION_SIZE=134217728,
+# BOARD_DTBOIMG_PARTITION_SIZE=33554432, BOARD_SUPER_PARTITION_SIZE=9126805504,
+# BOARD_QTI_DYNAMIC_PARTITIONS_SIZE=9122611200 (super - 4MiB overhead).
+# Dynamic partition list (sm6150-common): odm product system system_ext vendor.
 deviceinfo_bootimg_tailtype="none"
 deviceinfo_use_unified_recovery="false"
 deviceinfo_has_recovery_partition="true"
@@ -75,5 +79,11 @@ deviceinfo_prebuilt_dtbo="dtbo.img"
 # Dynamic partitions (super). Sizes from sweet BoardConfig.mk (lineage-20).
 deviceinfo_super_partition_size="9126805504"
 deviceinfo_rootfs_image_sector_size="4096"
-# System image size for UT rootfs; tune as needed.
+# System image size for UT rootfs; tune as needed (must fit logical system slot in super).
 deviceinfo_system_partition_size="3072M"
+
+# Dynamic partitions / systempart handling (CATATAN, untuk tahap build/flash nanti):
+# - sweet pakai super partition (dynamic). Tidak ada partisi system fixed tradisional.
+# - Rootfs UT biasanya diflash ke logical partition "system" via fastbootd (seperti referensi pipa: flash system_a).
+# - Halium initramfs (dynparts) perlu menemukan rootfs; cmdline systempart= TIDAK di-hardcode di sini.
+#   Penentuan final (system_a mapper path / nama partisi logical) dilakukan saat integrasi halium-boot/initrd.
