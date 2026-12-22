@@ -1,0 +1,143 @@
+name: Build UT image (sweet Halium 13)
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+env:
+  DEVEL_CHANNEL: 26.04-1.x/arm64/android9plus/daily
+
+jobs:
+  build-device:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 180
+    steps:
+      - name: Checkout port repo
+        uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bc bison build-essential ca-certificates cpio curl fakeroot \
+            flex git kmod libssl-dev libtinfo5 libelf-dev \
+            python2 python3 python-is-python3 sudo unzip wget xz-utils \
+            img2simg jq android-sdk-libsparse-utils rsync lld
+
+      - name: Clone build tools
+        run: |
+          git clone https://gitlab.com/ubports/porting/community-ports/halium-generic-adaptation-build-tools.git build
+
+      - name: Build kernel + boot image + device tarball
+        run: |
+          chmod +x build.sh
+          ./build.sh -b workdir -o out
+
+      - name: List build outputs
+        run: |
+          echo "== out =="
+          ls -lah out/ || true
+          echo "== workdir partitions =="
+          ls -lah workdir/tmp/partitions/ || true
+
+      - name: Upload device build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: sweet-device-build
+          path: |
+            out/*
+            workdir/tmp/partitions/*
+          if-no-files-found: warn
+
+  devel-flashable:
+    needs: [build-device]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - name: Checkout port repo
+        uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            git img2simg jq sudo wget xz-utils zstd python3 ca-certificates curl fakeroot android-sdk-libsparse-utils
+
+      - name: Clone build tools
+        run: |
+          git clone https://gitlab.com/ubports/porting/community-ports/halium-generic-adaptation-build-tools.git build
+
+      - name: Download device build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: sweet-device-build
+          path: build-artifacts
+
+      - name: Restore out/ layout for fake-ota
+        run: |
+          mkdir -p out
+          cp -av build-artifacts/out/* out/ || true
+          # boot/dtbo may be in workdir/tmp/partitions
+          if [ -d build-artifacts/workdir/tmp/partitions ]; then
+            cp -av build-artifacts/workdir/tmp/partitions/* out/ || true
+          fi
+          ls -lah out/
+
+      - name: Prepare fake OTA and flashable images
+        run: |
+          set -euxo pipefail
+          DEVICE="$(source deviceinfo && echo $deviceinfo_codename)"
+          # ensure device tarball is named as expected
+          ls -lah out/
+          ./build/prepare-fake-ota.sh out/device_${DEVICE}.tar.xz ota
+          mkdir -p out_flashable
+          # patch non-fatal rm issue seen in pipa CI
+          sed -i 's/rm -f removed/rm -f removed 2>\/dev\/null || true/g' build/system-image-from-ota.sh
+          ./build/system-image-from-ota.sh ota/ubuntu_command out_flashable
+          # normalize names
+          if [ -f out_flashable/rootfs.img ] && [ ! -f out_flashable/ubuntu.img ]; then
+            cp -av out_flashable/rootfs.img out_flashable/ubuntu.img
+          fi
+          # copy boot/dtbo from build output
+          for f in boot.img dtbo.img recovery.img; do
+            if [ -f out/$f ]; then cp -av out/$f out_flashable/$f; fi
+          done
+
+      - name: Generate SHA256SUMS and summary
+        run: |
+          set -euxo pipefail
+          cd out_flashable
+          sha256sum $(ls -1 *.img 2>/dev/null || true) > SHA256SUMS || true
+          {
+            echo "# sweet Halium 13 UT image artifacts"
+            echo
+            echo "- Channel: ${DEVEL_CHANNEL}"
+            echo "- Device: sweet (Xiaomi Redmi Note 10 Pro / sweetin)"
+            echo "- Halium: 13 (android9plus GSI, official UBports Jenkins)"
+            echo "- UT rootfs: 26.04-1.x (official UBports CI rootfs, via prepare-fake-ota.sh)"
+            echo
+            echo "## Files"
+            ls -lah
+            echo
+            echo "## SHA256"
+            echo '```'
+            cat SHA256SUMS || true
+            echo '```'
+          } > BUILD_SUMMARY.md
+          cat BUILD_SUMMARY.md
+          cp BUILD_SUMMARY.md "$GITHUB_STEP_SUMMARY" || true
+
+      - name: Upload flashable artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: sweet-ut-flashable
+          path: |
+            out_flashable/boot.img
+            out_flashable/dtbo.img
+            out_flashable/system.img
+            out_flashable/ubuntu.img
+            out_flashable/rootfs.img
+            out_flashable/SHA256SUMS
+            out_flashable/BUILD_SUMMARY.md
+          if-no-files-found: warn

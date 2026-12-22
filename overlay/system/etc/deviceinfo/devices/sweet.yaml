@@ -1,0 +1,16 @@
+sweet:
+  Name: sweet
+  PrettyName: "Xiaomi Redmi Note 10 Pro"
+  DeviceType: phone
+  GridUnit: 21
+  WebkitDpr: 2
+  PrimaryOrientation: Portrait
+  SupportedOrientations:
+    - Portrait
+    - InvertedPortrait
+    - Landscape
+    - InvertedLandscape
+  PortraitOrientation: Portrait
+  InvertedPortraitOrientation: InvertedPortrait
+  LandscapeOrientation: Landscape
+  InvertedLandscapeOrientation: InvertedLandscape

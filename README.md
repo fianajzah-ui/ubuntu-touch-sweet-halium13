@@ -60,10 +60,16 @@ Mengikuti pola `halium-generic-adaptation-build-tools` (lihat referensi pipa):
 
 ```
 .
-├── deviceinfo                  # metadata device/halium/kernel/bootimg (fondasi)
-├── overlay/                    # overlay ke rootfs (kosong, untuk nanti)
+├── build.sh                    # wrapper: clone build tools + inject halium.config + build
+├── deviceinfo                  # metadata device/halium/kernel/bootimg
+├── overlay/                    # overlay minimal (udev rules kgsl/ion/drm/binder, Lomiri deviceinfo)
 ├── ramdisk-overlay/            # overlay initramfs (kosong, untuk nanti)
-├── scripts/                    # helper scripts (kosong, untuk nanti)
+├── scripts/check-halium-config.sh
+├── kernel/halium.config        # fragment config Halium (diverifikasi CI, PASS)
+├── kernel/README.md
+├── .github/workflows/build-ut-image.yml  # CI build boot.img + rootfs/system image + SHA256
+├── .github/workflows/build-kernel.yml    # CI kernel-only (milestone 1)
+├── FLASH.md                    # urutan flash + backup + restore MIUI TKFIDXM
 └── README.md
 ```
 
@@ -73,7 +79,17 @@ Mengikuti pola `halium-generic-adaptation-build-tools` (lihat referensi pipa):
 - Kernel image: `Image.gz`, DTB in bootimg, DTBO separated.
 - Partisi boot: 128 MiB; recovery: 128 MiB; dtbo: 32 MiB; super: 9126805504 (dynamic partitions).
 - A-only (ada partisi recovery terpisah, bukan A/B virtual).
-- Cmdline (sm6150-common): `console=ttyMSM0,115200n8 earlycon=msm_geni_serial,0x880000 androidboot.hardware=qcom androidboot.console=ttyMSM0 androidboot.usbcontroller=a600000.dwc3 service_locator.enable=1 lpm_levels.sleep_disabled=1 loop.max_part=7`
+- Cmdline: basis sm6150-common + `systempart=/dev/mapper/system` (keputusan dynamic partitions, A-only).
+
+## Keputusan dynamic partitions (Milestone 2)
+
+- Sweet **A-only** + **super dynamic** (logical: `system`, `system_ext`, `product`, `vendor`, `odm`).
+- `system.img` (Halium 13 GSI, `android9plus`, resmi UBports Jenkins) → flash ke logical **`system`** via **fastbootd**.
+- `ubuntu.img` / `rootfs.img` (UT 26.04 preview rootfs, resmi UBports CI) → flash ke **`userdata`** via **fastbootd** (fresh install, **userdata terhapus**).
+- `boot.img` → `boot` (fastboot), `dtbo.img` → `dtbo` (fastboot, jika dipakai).
+- `systempart=/dev/mapper/system` dipasang di cmdline karena logical system A-only bernama `system` (bukan `system_a`).
+- Alasan: jalur paling eksplisit untuk dynamic partitions sweet; vendor/odm/product/system_ext MIUI tetap utuh; restore bisa dilakukan dengan fastboot ROM MIUI **TKFIDXM**.
+- Detail urutan flash/restore: lihat `FLASH.md`.
 
 ## Daftar config kernel Halium yang harus ditambah/dicek (sweet, 4.14)
 

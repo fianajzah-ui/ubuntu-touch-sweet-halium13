@@ -14,8 +14,8 @@ deviceinfo_codename="sweet"
 
 deviceinfo_arch="aarch64"
 
-# Target UT release (adjust to match the rootfs channel you plan to use)
-deviceinfo_ubuntu_touch_release="focal"
+# Target UT release. UT 26.04 preview (Noble base) / android9plus / Halium 13.
+deviceinfo_ubuntu_touch_release="26.04-1.x"
 
 # Halium 13 = Android 13 vendor/halium-boot compatibility layer
 deviceinfo_halium_version="13"
@@ -28,7 +28,7 @@ deviceinfo_halium_version="13"
 deviceinfo_kernel_source="https://github.com/LineageOS/android_kernel_xiaomi_sm6150.git"
 deviceinfo_kernel_source_branch="lineage-20"
 # sm6150-common base defconfig + sweet device fragment (see arch/arm64/configs/vendor/)
-deviceinfo_kernel_defconfig="vendor/sdmsteppe-perf_defconfig vendor/sweet.config"
+deviceinfo_kernel_defconfig="vendor/sdmsteppe-perf_defconfig vendor/sweet.config vendor/halium.config"
 deviceinfo_kernel_image_name="Image.gz"
 # 4.14 kernel; clang is recommended for halium builds.
 deviceinfo_kernel_clang_compile="true"
@@ -58,7 +58,7 @@ deviceinfo_flash_offset_tags="0x00000100"
 deviceinfo_flash_offset_dtb="0x01f00000"
 
 # From sm6150-common BoardConfigCommon.mk
-deviceinfo_kernel_cmdline="console=ttyMSM0,115200n8 earlycon=msm_geni_serial,0x880000 androidboot.hardware=qcom androidboot.console=ttyMSM0 androidboot.usbcontroller=a600000.dwc3 service_locator.enable=1 lpm_levels.sleep_disabled=1 loop.max_part=7"
+deviceinfo_kernel_cmdline="console=ttyMSM0,115200n8 earlycon=msm_geni_serial,0x880000 androidboot.hardware=qcom androidboot.console=ttyMSM0 androidboot.usbcontroller=a600000.dwc3 service_locator.enable=1 lpm_levels.sleep_disabled=1 loop.max_part=7 systempart=/dev/mapper/system"
 # Halium/LXC options appended by the build system as needed; keep console for early debug.
 # Consider adding: systempart=/dev/mapper/system (or dynamic partition path) per halium-boot requirements.
 
@@ -73,8 +73,10 @@ deviceinfo_use_unified_recovery="false"
 deviceinfo_has_recovery_partition="true"
 
 # DTBO is separated (BOARD_KERNEL_SEPARATED_DTBO := true)
-# Provide a prebuilt dtbo.img extracted from a matching MIUI 14 / LOS 20 build for sweet.
-deviceinfo_prebuilt_dtbo="dtbo.img"
+# No prebuilt dtbo bundled in this repo. For first boot test, flash dtbo from the
+# matching MIUI 14 TKFIDXM / LOS 20 build if display/touch does not come up.
+# To build dtbo here later, set deviceinfo_dtbo to the correct overlay dtb name(s).
+# deviceinfo_prebuilt_dtbo="dtbo.img"
 
 # Dynamic partitions (super). Sizes from sweet BoardConfig.mk (lineage-20).
 deviceinfo_super_partition_size="9126805504"
@@ -82,8 +84,10 @@ deviceinfo_rootfs_image_sector_size="4096"
 # System image size for UT rootfs; tune as needed (must fit logical system slot in super).
 deviceinfo_system_partition_size="3072M"
 
-# Dynamic partitions / systempart handling (CATATAN, untuk tahap build/flash nanti):
-# - sweet pakai super partition (dynamic). Tidak ada partisi system fixed tradisional.
-# - Rootfs UT biasanya diflash ke logical partition "system" via fastbootd (seperti referensi pipa: flash system_a).
-# - Halium initramfs (dynparts) perlu menemukan rootfs; cmdline systempart= TIDAK di-hardcode di sini.
-#   Penentuan final (system_a mapper path / nama partisi logical) dilakukan saat integrasi halium-boot/initrd.
+# Dynamic partitions / systempart decision (Milestone 2):
+# - sweet A-only, super dynamic (logical: system, system_ext, product, vendor, odm). Tidak ada slot _a/_b.
+# - android system.img (Halium 13 GSI) -> logical "system" via fastbootd.
+# - ubuntu rootfs.img -> userdata partition (image flash) via fastbootd; data user terhapus (fresh install).
+# - boot.img -> boot, dtbo.img -> dtbo (fastboot).
+# - systempart=/dev/mapper/system di-hardcode di cmdline (A-only, nama logical = system).
+# - Restore ke MIUI: flash super/partition images MIUI TKFIDXM + boot/dtbo/recovery/vendor_boot sesuai fastboot ROM, lalu format data.

@@ -1,0 +1,8 @@
+build/
+workdir/
+out/
+out_flashable/
+ota/
+*.img
+*.tar.xz
+*.zst
