@@ -23,7 +23,10 @@ jobs:
       - name: Free disk space
         run: |
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL || true
+          sudo rm -rf /usr/local/share/boost /usr/share/swift /usr/local/.ghcup /usr/share/miniconda || true
           sudo docker image prune --all --force || true
+          sudo swapoff -a || true
+          sudo rm -f /mnt/swapfile || true
           df -h
 
       - name: Install dependencies
@@ -58,6 +61,8 @@ jobs:
         run: |
           set -euxo pipefail
           DEVICE="$(source deviceinfo && echo $deviceinfo_codename)"
+          # Skip GSI download inside prepare-fake-ota.sh (we fetch android-rootfs.img ourselves) to save disk
+          sed -i '/# Device-generic tarball (Halium GSI)/,/echo "update $file $file.asc" >> "$OUTPUT\/ubuntu_command"/{s/^/#SKIP_GSI# /}' build/prepare-fake-ota.sh || true
           ./build/prepare-fake-ota.sh out/device_${DEVICE}.tar.xz ota
           mkdir -p out_flashable
           sed -i 's/rm -f removed/rm -f removed 2>\/dev\/null || true/g' build/system-image-from-ota.sh
