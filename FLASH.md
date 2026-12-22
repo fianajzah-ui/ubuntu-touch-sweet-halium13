@@ -60,21 +60,38 @@ File yang dipakai:
 
 ## 3) Urutan instalasi (persis)
 
-> Prasyarat: TWRP/OrangeFox dengan adb berfungsi, atau recovery lain yang bisa `adb push` ke `/data`. Bootloader sudah unlocked.
+> Prasyarat: TWRP/OrangeFox dengan adb berfungsi. Bootloader sudah unlocked. Firmware aktif = MIUI 14 Android 13 TKFIDXM.
 
-### A. Siapkan userdata
-- Pastikan partisi userdata bisa dimount dan punya ruang cukup (rootfs + android-rootfs, beberapa GB).
-- Jika userdata terenkripsi dan tidak bisa diakses dari recovery, perlu format userdata dulu (**ini menghapus data user**). Ini konsekuensi akses /data, bukan karena flash partisi super.
+### A. Format data / hapus enkripsi (WAJIB dicek)
+
+Sweet (MIUI 14 A13) memakai **FBE (File-Based Encryption)**. Initramfs Halium (`dynparts`) me-mount userdata langsung sebagai ext4 ke `/tmpmnt` lalu mencari `/tmpmnt/rootfs.img` dan `/tmpmnt/android-rootfs.img` — **tidak ada dekripsi FBE**. Jadi userdata harus bisa dimount sebagai **ext4 biasa (unencrypted)**.
+
+Langkah:
+1. Boot ke TWRP.
+2. **Wipe → Format Data** (ketik `yes`). Ini menghapus enkripsi + membuat ext4 baru. (**Menghapus semua data user**.)
+   - Jangan cuma "Wipe Data" biasa jika enkripsi masih aktif; gunakan **Format Data**.
+   - Alternatif setara: `fastboot -w` (wipe userdata) lalu pastikan jadi ext4; tapi lebih aman lakukan Format Data dari TWRP agar langsung ter-mount.
+3. Reboot ke TWRP lagi (atau mount ulang) supaya `/data` ter-mount sebagai ext4 unencrypted.
+4. Verifikasi `/data` bisa ditulis:
+   ```bash
+   adb shell mount | grep /data
+   adb shell touch /data/.rwtest && adb shell rm /data/.rwtest && echo OK
+   ```
+
+> Catatan: ini menyentuh isi userdata (format), **bukan** flash image userdata dan **bukan** menyentuh super/dynamic partition.
 
 ### B. Salin dua file image ke /data (userdata)
-Boot ke recovery (TWRP), pastikan `/data` ter-mount, lalu dari PC:
+
+Dengan `/data` ter-mount di TWRP:
 ```bash
 adb push rootfs.img /data/rootfs.img
 adb push android-rootfs.img /data/android-rootfs.img
+adb shell sync
 adb shell ls -lh /data/rootfs.img /data/android-rootfs.img
+adb shell sha256sum /data/rootfs.img /data/android-rootfs.img
 ```
 
-Pastikan nama file persis: `rootfs.img` dan `android-rootfs.img`.
+Pastikan nama file **persis**: `rootfs.img` dan `android-rootfs.img` (sesuai yang dicari initramfs). Verifikasi ukuran/hash masuk akal.
 
 ### C. Flash hanya boot.img
 ```bash
@@ -84,7 +101,7 @@ fastboot flash boot boot.img
 fastboot reboot
 ```
 
-**Jangan** jalankan `fastboot flash system ...`, `fastboot flash userdata ...`, `fastboot reboot fastboot` untuk flash logical partition.
+**Jangan** jalankan `fastboot flash system ...`, `fastboot flash userdata <image> ...`, atau `fastboot reboot fastboot` untuk flash logical partition.
 
 ### D. Boot pertama
 - Boot pertama bisa lama (beberapa menit).
