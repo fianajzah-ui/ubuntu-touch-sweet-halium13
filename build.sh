@@ -45,4 +45,16 @@ print('patched build-kernel.sh')
 PY
 fi
 
+# Work around restricted PATH in build tools: host linker may be missing for 4.14 hostcc.
+if ! grep -q "ld ld.lld lld" build/build.sh; then
+python3 - <<'PY2'
+p='build/build.sh'
+s=open(p).read()
+s=s.replace('ALLOWED_HOST_TOOLS="bash git perl sh sync tar yes"',
+            'ALLOWED_HOST_TOOLS="bash git perl sh sync tar yes ld ld.lld lld"')
+open(p,'w').write(s)
+print('patched build.sh host tools')
+PY2
+fi
+
 exec ./build/build.sh "$@"
