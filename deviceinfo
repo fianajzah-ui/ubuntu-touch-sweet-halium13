@@ -1,0 +1,79 @@
+# Device: Xiaomi Redmi Note 10 Pro / Pro Max (sweet / sweetin)
+# SoC: Qualcomm SM7150-AC Snapdragon 732G (sm6150 platform)
+# Halium: 13 (Android 13 vendor, MIUI 14 base)
+#
+# FOUNDATION / RESEARCH ONLY - not build-tested.
+# Values are derived from LineageOS lineage-20 device trees:
+#   - android_device_xiaomi_sweet (lineage-20)
+#   - android_device_xiaomi_sm6150-common (lineage-20)
+# Verify against the actual device before building/flashing.
+
+deviceinfo_name="Xiaomi Redmi Note 10 Pro"
+deviceinfo_manufacturer="Xiaomi"
+deviceinfo_codename="sweet"
+
+deviceinfo_arch="aarch64"
+
+# Target UT release (adjust to match the rootfs channel you plan to use)
+deviceinfo_ubuntu_touch_release="focal"
+
+# Halium 13 = Android 13 vendor/halium-boot compatibility layer
+deviceinfo_halium_version="13"
+
+# --- Kernel (reference) ---
+# Official LineageOS kernel for sm6150 family (covers sweet).
+# Actively maintained: lineage-23.2 / lineage-24.0 tip updated 2026-06-29
+# (same commit e03e5ba22586). lineage-20 (Android 13 baseline) is the
+# closest match for MIUI 14 / Android 13 vendor compatibility.
+deviceinfo_kernel_source="https://github.com/LineageOS/android_kernel_xiaomi_sm6150.git"
+deviceinfo_kernel_source_branch="lineage-20"
+# sm6150-common base defconfig + sweet device fragment (see arch/arm64/configs/vendor/)
+deviceinfo_kernel_defconfig="vendor/sdmsteppe-perf_defconfig vendor/sweet.config"
+deviceinfo_kernel_image_name="Image.gz"
+# 4.14 kernel; clang is recommended for halium builds.
+deviceinfo_kernel_clang_compile="true"
+deviceinfo_kernel_llvm_compile="true"
+# Clang toolchain (adjust to match the chosen kernel branch / build environment)
+deviceinfo_kernel_clang_branch="android12L-gsi"
+deviceinfo_kernel_clang_revision="r416183b"
+deviceinfo_kernel_apply_overlay="false"
+
+# --- Ramdisk / halium-boot ---
+deviceinfo_prebuilt_boot_ramdisk_source="https://github.com/halium/initramfs-tools-halium/releases/download/dynparts/initrd.img-touch-arm64"
+deviceinfo_ramdisk_compression="lz4"
+
+# --- Boot image (from sm6150-common + sweet BoardConfig) ---
+deviceinfo_bootimg_header_version="2"
+deviceinfo_bootimg_partition_size="134217728"   # 128 MiB (BOARD_BOOTIMAGE_PARTITION_SIZE)
+deviceinfo_bootimg_os_version="13"
+deviceinfo_bootimg_os_patch_level="2023-11"
+deviceinfo_bootimg_prebuilt_dtb=""
+
+deviceinfo_flash_pagesize="4096"
+deviceinfo_flash_offset_base="0x00000000"
+deviceinfo_flash_offset_kernel="0x00008000"
+deviceinfo_flash_offset_ramdisk="0x01000000"
+deviceinfo_flash_offset_second="0x00000000"
+deviceinfo_flash_offset_tags="0x00000100"
+deviceinfo_flash_offset_dtb="0x01f00000"
+
+# From sm6150-common BoardConfigCommon.mk
+deviceinfo_kernel_cmdline="console=ttyMSM0,115200n8 earlycon=msm_geni_serial,0x880000 androidboot.hardware=qcom androidboot.console=ttyMSM0 androidboot.usbcontroller=a600000.dwc3 service_locator.enable=1 lpm_levels.sleep_disabled=1 loop.max_part=7"
+# Halium/LXC options appended by the build system as needed; keep console for early debug.
+# Consider adding: systempart=/dev/mapper/system (or dynamic partition path) per halium-boot requirements.
+
+# --- Partitions / image layout ---
+# A-only device with dedicated recovery partition (non-A/B).
+deviceinfo_bootimg_tailtype="none"
+deviceinfo_use_unified_recovery="false"
+deviceinfo_has_recovery_partition="true"
+
+# DTBO is separated (BOARD_KERNEL_SEPARATED_DTBO := true)
+# Provide a prebuilt dtbo.img extracted from a matching MIUI 14 / LOS 20 build for sweet.
+deviceinfo_prebuilt_dtbo="dtbo.img"
+
+# Dynamic partitions (super). Sizes from sweet BoardConfig.mk (lineage-20).
+deviceinfo_super_partition_size="9126805504"
+deviceinfo_rootfs_image_sector_size="4096"
+# System image size for UT rootfs; tune as needed.
+deviceinfo_system_partition_size="3072M"
