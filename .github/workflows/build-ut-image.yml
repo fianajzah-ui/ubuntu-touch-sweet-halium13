@@ -7,6 +7,7 @@ on:
 
 env:
   DEVEL_CHANNEL: 26.04-1.x/arm64/android9plus/daily
+  HALIUM_GSI_URL: https://ci.ubports.com/job/UBportsCommunityPortsJenkinsCI/job/ubports%252Fporting%252Fcommunity-ports%252Fjenkins-ci%252Fgeneric_arm64/job/halium-13.0/lastSuccessfulBuild/artifact/halium_halium_arm64.tar.xz
 
 jobs:
   build-device:
@@ -74,55 +75,72 @@ jobs:
           name: sweet-device-build
           path: build-artifacts
 
-      - name: Restore out/ layout for fake-ota
+      - name: Restore out/ layout
         run: |
           mkdir -p out
           cp -av build-artifacts/out/* out/ || true
-          # boot/dtbo may be in workdir/tmp/partitions
           if [ -d build-artifacts/workdir/tmp/partitions ]; then
             cp -av build-artifacts/workdir/tmp/partitions/* out/ || true
           fi
           ls -lah out/
 
-      - name: Prepare fake OTA and flashable images
+      - name: Prepare UT rootfs image (rootfs.img)
         run: |
           set -euxo pipefail
           DEVICE="$(source deviceinfo && echo $deviceinfo_codename)"
-          # ensure device tarball is named as expected
-          ls -lah out/
           ./build/prepare-fake-ota.sh out/device_${DEVICE}.tar.xz ota
           mkdir -p out_flashable
-          # patch non-fatal rm issue seen in pipa CI
           sed -i 's/rm -f removed/rm -f removed 2>\/dev\/null || true/g' build/system-image-from-ota.sh
           ./build/system-image-from-ota.sh ota/ubuntu_command out_flashable
-          # normalize names
-          if [ -f out_flashable/rootfs.img ] && [ ! -f out_flashable/ubuntu.img ]; then
-            cp -av out_flashable/rootfs.img out_flashable/ubuntu.img
+          ls -lah out_flashable/
+
+      - name: Fetch Halium 13 android-rootfs.img (official GSI)
+        run: |
+          set -euxo pipefail
+          mkdir -p gsi
+          curl -fL "$HALIUM_GSI_URL" -o gsi/halium_halium_arm64.tar.xz
+          tar -xJf gsi/halium_halium_arm64.tar.xz -C gsi system/var/lib/lxc/android/android-rootfs.img
+          mv gsi/system/var/lib/lxc/android/android-rootfs.img out_flashable/android-rootfs.img
+          ls -lah out_flashable/android-rootfs.img
+
+      - name: Assemble final artifacts (two-file userdata layout)
+        run: |
+          set -euxo pipefail
+          # boot.img from device build
+          if [ -f out/boot.img ]; then cp -av out/boot.img out_flashable/boot.img; fi
+          # dtbo if present
+          if [ -f out/dtbo.img ]; then cp -av out/dtbo.img out_flashable/dtbo.img; fi
+          # rootfs.img is UT rootfs (from system-image-from-ota.sh). Keep name rootfs.img.
+          if [ -f out_flashable/rootfs.img ]; then
+            echo "rootfs.img present"
+          elif [ -f out_flashable/ubuntu.img ]; then
+            mv -v out_flashable/ubuntu.img out_flashable/rootfs.img
           fi
-          # copy boot/dtbo from build output
-          for f in boot.img dtbo.img recovery.img; do
-            if [ -f out/$f ]; then cp -av out/$f out_flashable/$f; fi
-          done
+          # Do NOT include system.img as flash target; android-rootfs.img is the GSI file for /data.
+          rm -f out_flashable/system.img out_flashable/ubuntu.img
+          ls -lah out_flashable/
 
       - name: Generate SHA256SUMS and summary
         run: |
           set -euxo pipefail
           cd out_flashable
-          sha256sum $(ls -1 *.img 2>/dev/null || true) > SHA256SUMS || true
+          FILES=$(ls -1 boot.img rootfs.img android-rootfs.img dtbo.img 2>/dev/null || true)
+          sha256sum $FILES > SHA256SUMS
           {
-            echo "# sweet Halium 13 UT image artifacts"
+            echo "# sweet Halium 13 UT image artifacts (TWO-FILE /DATA LAYOUT)"
             echo
-            echo "- Channel: ${DEVEL_CHANNEL}"
             echo "- Device: sweet (Xiaomi Redmi Note 10 Pro / sweetin)"
-            echo "- Halium: 13 (android9plus GSI, official UBports Jenkins)"
-            echo "- UT rootfs: 26.04-1.x (official UBports CI rootfs, via prepare-fake-ota.sh)"
+            echo "- Channel: ${DEVEL_CHANNEL} (UT 26.04-1.x preview)"
+            echo "- Halium GSI: halium-13.0 arm64 android-rootfs.img (official UBports Jenkins)"
+            echo "- Layout (LOCKED): super/dynpart NOT touched. Only boot.img flashed."
+            echo "- /data/rootfs.img = UT rootfs; /data/android-rootfs.img = Halium GSI"
             echo
             echo "## Files"
             ls -lah
             echo
             echo "## SHA256"
             echo '```'
-            cat SHA256SUMS || true
+            cat SHA256SUMS
             echo '```'
           } > BUILD_SUMMARY.md
           cat BUILD_SUMMARY.md
@@ -134,10 +152,9 @@ jobs:
           name: sweet-ut-flashable
           path: |
             out_flashable/boot.img
-            out_flashable/dtbo.img
-            out_flashable/system.img
-            out_flashable/ubuntu.img
             out_flashable/rootfs.img
+            out_flashable/android-rootfs.img
+            out_flashable/dtbo.img
             out_flashable/SHA256SUMS
             out_flashable/BUILD_SUMMARY.md
           if-no-files-found: warn

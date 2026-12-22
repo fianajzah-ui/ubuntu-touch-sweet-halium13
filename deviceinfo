@@ -58,7 +58,7 @@ deviceinfo_flash_offset_tags="0x00000100"
 deviceinfo_flash_offset_dtb="0x01f00000"
 
 # From sm6150-common BoardConfigCommon.mk
-deviceinfo_kernel_cmdline="console=ttyMSM0,115200n8 earlycon=msm_geni_serial,0x880000 androidboot.hardware=qcom androidboot.console=ttyMSM0 androidboot.usbcontroller=a600000.dwc3 service_locator.enable=1 lpm_levels.sleep_disabled=1 loop.max_part=7 systempart=/dev/mapper/system"
+deviceinfo_kernel_cmdline="console=ttyMSM0,115200n8 earlycon=msm_geni_serial,0x880000 androidboot.hardware=qcom androidboot.console=ttyMSM0 androidboot.usbcontroller=a600000.dwc3 service_locator.enable=1 lpm_levels.sleep_disabled=1 loop.max_part=7"
 # Halium/LXC options appended by the build system as needed; keep console for early debug.
 # Consider adding: systempart=/dev/mapper/system (or dynamic partition path) per halium-boot requirements.
 
@@ -84,10 +84,9 @@ deviceinfo_rootfs_image_sector_size="4096"
 # System image size for UT rootfs; tune as needed (must fit logical system slot in super).
 deviceinfo_system_partition_size="3072M"
 
-# Dynamic partitions / systempart decision (Milestone 2):
-# - sweet A-only, super dynamic (logical: system, system_ext, product, vendor, odm). Tidak ada slot _a/_b.
-# - android system.img (Halium 13 GSI) -> logical "system" via fastbootd.
-# - ubuntu rootfs.img -> userdata partition (image flash) via fastbootd; data user terhapus (fresh install).
-# - boot.img -> boot, dtbo.img -> dtbo (fastboot).
-# - systempart=/dev/mapper/system di-hardcode di cmdline (A-only, nama logical = system).
-# - Restore ke MIUI: flash super/partition images MIUI TKFIDXM + boot/dtbo/recovery/vendor_boot sesuai fastboot ROM, lalu format data.
+# Dynamic partitions decision (Milestone 2, LOCKED):
+# - super/dynamic partitions TIDAK DISENTUH SAMA SEKALI.
+# - Yang di-flash hanya boot.img (partisi boot). Tidak ada fastbootd, tidak ada flash logical system/userdata.
+# - rootfs UT (rootfs.img) dan Halium GSI (android-rootfs.img) = FILE IMAGE di /userdata (dua file).
+# - initramfs-tools-halium (dynparts) mendukung jalur ini: rootfs.img + android-rootfs.img di /tmpmnt (userdata).
+# - Restore: flash boot.img stok MIUI/TWRP + hapus rootfs.img/android-rootfs.img dari userdata (atau format data).

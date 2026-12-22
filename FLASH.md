@@ -3,143 +3,125 @@
 > **Status:** image CI-first, **belum pernah dites di perangkat**. Jangan anggap ini prosedur yang sudah terbukti.
 > Target milestone: Lomiri tampil, lalu 1 aplikasi terbuka tidak hitam.
 
-## 0) Backup wajib (sebelum sentuh apa pun)
+## 0) Keputusan layout (TERKUNCI)
 
-Minimal backup yang harus diambil user:
+- **Super / dynamic partitions TIDAK DISENTUH sama sekali.**
+- **Yang di-flash hanya `boot.img`** ke partisi `boot`.
+- Rootfs UT dan Halium GSI **dua-duanya sebagai file image di userdata**:
+  - `/data/rootfs.img`  (rootfs UT)
+  - `/data/android-rootfs.img` (Halium GSI android rootfs)
+- Tidak ada `fastboot flash system`, tidak ada `fastboot flash userdata`, tidak ada `fastbootd` untuk logical partition.
 
-1. **Data user** (foto/chat/dokumen) — instalasi ini akan menghapus userdata.
-2. **Backup partisi penting via TWRP/fastbootd** (jika ada TWRP):
-   - `boot`, `dtbo`, `recovery` (jika ada), `vbmeta` (jika ada), `persist`, `metadata`.
-3. **Backup image super / logical partitions** (paling aman untuk restore):
-   - minimal: `super` (atau export logical: `system`, `system_ext`, `product`, `vendor`, `odm`).
-4. **Simpan ROM fastboot MIUI yang sesuai region** untuk restore:
-   - Basis target: **Indonesia `V14.0.x.TKFIDXM`** (contoh: `V14.0.2.0.TKFIDXM`).
-   - Simpan juga fastboot ROM resmi full (bukan hanya recovery ROM) untuk jalur restore bersih.
-5. Catat: status bootloader (unlocked), slot/tipe (sweet A-only), versi MIUI aktif.
+### Bukti dukungan initramfs-tools-halium (branch `dynparts`, `scripts/halium`)
 
-> Jika backup super/logical tidak ada, restore masih bisa lewat MIUI fastboot ROM, tapi lebih lambat/lebih berisiko salah paket.
+Sumber: https://github.com/halium/initramfs-tools-halium/blob/dynparts/scripts/halium
 
-## 1) Keputusan dynamic partitions (menentukan cara flash/restore)
+- Mount userdata ke `/tmpmnt`: `mount -o discard,$OPTIONS $path /tmpmnt` (sekitar baris 612-616).
+- Deteksi layout file image di userdata (`identify_file_layout`, baris 298-337):
+  - jika ada `/tmpmnt/rootfs.img` -> `imagefile=/tmpmnt/rootfs.img`, `file_layout="halium"`
+  - jika ada `/tmpmnt/ubuntu.img` -> `file_layout="legacy"`
+- Deteksi Android image (`identify_android_image`, baris 96-111):
+  - `[ -f /tmpmnt/android-rootfs.img ] && ANDROID_IMAGE_MODE="rootfs"` (baris 105)
+  - `[ -f /tmpmnt/system.img ] && ANDROID_IMAGE_MODE="system"` (baris 104)
+- Mount rootfs UT (baris 633-648): jika `file_layout` halium (image file, tanpa `systempart=`), `mount -o loop,rw $imagefile /halium-system` (baris 640-642).
+- Mount Android image (baris 672-697): saat `file_layout="halium"` -> `mount -o loop,$MOUNT "/tmpmnt/$ANDROID_IMAGE" $MOUNT_LOCATION` (baris 682-686), dengan `$ANDROID_IMAGE=android-rootfs.img` untuk mode rootfs.
+- `systempart=` cmdline hanya dipakai jika user memang ingin mount partisi system (baris 582-604); untuk jalur dua-file ini **tidak dipakai**.
 
-Sweet (`sm6150`, A-only, dynamic partitions/super) **tidak** punya partisi `system` fixed tradisional.
+Kesimpulan: jalur **dua file image di userdata** (`rootfs.img` + `android-rootfs.img`) **didukung** oleh initramfs dynparts.
 
-Keputusan yang dipakai:
+## 1) Backup wajib (sebelum sentuh apa pun)
 
-- **`system.img` (Halium 13 Android GSI, android9plus, resmi UBports Jenkins)** diflash ke **logical partition `system` di dalam `super`** lewat **fastbootd**.
-  - Alasan: ini sesuai model dynamic partitions (logical system) dan pola referensi Halium 13 (pipa menggunakan `systempart=/dev/mapper/system` untuk logical system). Vendor/odm/product/system_ext MIUI tetap di logical partition masing-masing.
-- **`ubuntu.img` (rootfs UT 26.04 preview, resmi UBports CI rootfs)** diflash ke **partisi `userdata`** lewat **fastbootd** sebagai image.
-  - Alasan: jalur paling eksplisit untuk image `rootfs.img` hasil `system-image-from-ota.sh`; bersih (fresh install). Konsekuensi: **seluruh userdata terhapus**.
-- **`boot.img`** (halium-boot/kernel) diflash ke partisi **`boot`** lewat fastboot.
-- **`dtbo.img`** (jika ada/dibutuhkan) diflash ke partisi **`dtbo`** lewat fastboot.
-- **`systempart=/dev/mapper/system`** di-hardcode di cmdline boot image (A-only, nama logical = `system`, bukan `system_a`).
+1. **Backup data user** (foto/chat/dokumen) — `/data` akan dipakai untuk menaruh image; risiko salah langkah tetap ada.
+2. **Backup partisi boot** (wajib, minimal ini):
+   ```bash
+   # via TWRP: backup Boot; atau via adb/root:
+   adb shell su -c "dd if=/dev/block/by-name/boot of=/sdcard/boot_stock.img"
+   adb pull /sdcard/boot_stock.img
+   ```
+3. **Backup dtbo** (disarankan):
+   ```bash
+   adb shell su -c "dd if=/dev/block/by-name/dtbo of=/sdcard/dtbo_stock.img"
+   ```
+4. Simpan **fastboot ROM MIUI Indonesia `V14.0.x.TKFIDXM`** (contoh `V14.0.2.0.TKFIDXM`) untuk restore bersih.
+5. Catat: bootloader unlocked, firmware/vendor aktif = MIUI 14 Android 13 TKFIDXM.
 
-Partisi yang **disentuh** oleh prosedur ini:
-- `system` (logical, di super) — diganti dengan Halium GSI
-- `userdata` — diganti dengan image rootfs UT
-- `boot` — diganti dengan halium boot image
-- `dtbo` — diganti jika dtbo artifact tersedia / dipilih
+## 2) Artifact yang dipakai
 
-Partisi yang **tidak boleh disentuh**: `vendor`, `odm`, `product`, `system_ext`, `persist`, `modem`, `bluetooth`, `dsp`, `xbl`, `abl`, `tz`, `devcfg`, `metadata` (kecuali kebutuhan khusus).
-
-## 2) Prasyarat
-
-- Bootloader unlocked.
-- ADB + fastboot terpasang di PC.
-- Firmware/vendor basis **MIUI 14 Android 13 TKFIDXM** sudah ada di perangkat (jangan campur vendor Android lain).
-- Baterai cukup (>50%).
-- File artifact dari CI: `boot.img`, `system.img`, `ubuntu.img` (atau `rootfs.img`), `dtbo.img` (opsional), `SHA256SUMS`.
-
-Verifikasi checksum sebelum flash:
-
+Dari CI run (artifact `sweet-ut-flashable`), verifikasi dulu:
 ```bash
 sha256sum -c SHA256SUMS
 ```
 
-## 3) Urutan flash (persis)
+File yang dipakai:
+- `boot.img` — **satu-satunya yang di-flash**
+- `rootfs.img` — rootfs UT 26.04-1.x (file, ditaruh ke userdata)
+- `android-rootfs.img` — Halium 13 GSI (file, ditaruh ke userdata)
+- `dtbo.img` — opsional (hanya jika memang perlu; default jangan sentuh)
 
-> Semua perintah dijalankan dari folder artifact.
+## 3) Urutan instalasi (persis)
 
-### A. Masuk fastboot
+> Prasyarat: TWRP/OrangeFox dengan adb berfungsi, atau recovery lain yang bisa `adb push` ke `/data`. Bootloader sudah unlocked.
+
+### A. Siapkan userdata
+- Pastikan partisi userdata bisa dimount dan punya ruang cukup (rootfs + android-rootfs, beberapa GB).
+- Jika userdata terenkripsi dan tidak bisa diakses dari recovery, perlu format userdata dulu (**ini menghapus data user**). Ini konsekuensi akses /data, bukan karena flash partisi super.
+
+### B. Salin dua file image ke /data (userdata)
+Boot ke recovery (TWRP), pastikan `/data` ter-mount, lalu dari PC:
+```bash
+adb push rootfs.img /data/rootfs.img
+adb push android-rootfs.img /data/android-rootfs.img
+adb shell ls -lh /data/rootfs.img /data/android-rootfs.img
+```
+
+Pastikan nama file persis: `rootfs.img` dan `android-rootfs.img`.
+
+### C. Flash hanya boot.img
 ```bash
 adb reboot bootloader
 fastboot devices
-```
-
-### B. (Opsional tapi disarankan) pastikan fastbootd tersedia
-```bash
-fastboot reboot fastboot
-fastboot devices
-```
-Sekarang device harus muncul di mode fastbootd.
-
-### C. Flash logical system (Halium GSI) via fastbootd
-```bash
-fastboot flash system system.img
-```
-Jika gagal karena ukuran logical system kurang, **jangan paksa random resize** tanpa cek layout super; catat error lalu evaluasi. (Untuk sweet, logical system default MIUI biasanya cukup untuk GSI halium, tapi ini harus diverifikasi.)
-
-### D. Flash rootfs UT ke userdata via fastbootd
-```bash
-fastboot flash userdata ubuntu.img
-```
-Ini akan mengganti userdata dengan image rootfs UT (data user hilang).
-
-### E. Kembali ke bootloader untuk flash boot/dtbo
-```bash
-fastboot reboot bootloader
-fastboot devices
-```
-
-### F. Flash boot (halium-boot)
-```bash
 fastboot flash boot boot.img
-```
-
-### G. Flash dtbo (hanya jika artifact dtbo ada/valid)
-```bash
-fastboot flash dtbo dtbo.img
-```
-Jika tidak ada dtbo dari build CI, gunakan dtbo dari MIUI/LOS yang cocok untuk sweet/TKFIDXM sebagai fallback sementara.
-
-### H. Reboot
-```bash
 fastboot reboot
 ```
 
-Boot pertama bisa lama. Jangan interrupt.
+**Jangan** jalankan `fastboot flash system ...`, `fastboot flash userdata ...`, `fastboot reboot fastboot` untuk flash logical partition.
+
+### D. Boot pertama
+- Boot pertama bisa lama (beberapa menit).
+- Target milestone: Lomiri tampil, lalu 1 aplikasi terbuka tidak hitam.
 
 ## 4) Jika bootloop / tidak tampil
 
-- Jangan flash ulang acak.
-- Ambil log jika bisa (recovery/adb/serial/pstore — perlu persiapan debug).
-- Catat gejala: layar hitam, logo saja, reboot loop, getprop tidak muncul, dll.
-- Untuk kembali aman: lakukan restore MIUI (bagian 5).
+- Jangan flash partisi lain secara acak.
+- Ambil log jika mungkin (pstore/ramoops, dmesg via recovery/adb, uart).
+- Untuk rollback cepat: flash kembali `boot_stock.img` (bagian 5).
 
-## 5) Restore balik ke MIUI TKFIDXM (jalur bersih)
+## 5) Restore / rollback
 
-Tujuan: kembali ke MIUI Indonesia Android 13 (`V14.0.x.TKFIDXM`) yang bersih.
+### Rollback cepat (kembali ke Android/MIUI, data userdata tetap selama tidak diformat)
+```bash
+fastboot flash boot boot_stock.img
+fastboot reboot
+```
+Lalu (opsional) hapus file UT dari userdata via recovery/adb:
+```bash
+adb shell rm -f /data/rootfs.img /data/android-rootfs.img
+```
 
-### Opsi A (disarankan): Fastboot ROM resmi + MiFlash / fastboot script
+### Restore bersih ke MIUI TKFIDXM
+1. Flash boot/dtbo stok MIUI (atau full fastboot ROM).
+2. Opsi bersih: jalankan fastboot ROM resmi **sweet_id_global V14.0.x.TKFIDXM** via MiFlash (opsi **clean all**, bukan lock) / script fastboot resmi.
+3. `fastboot -w` / format data jika perlu.
+4. Jangan lock bootloader sebelum ROM stok penuh normal.
 
-1. Download fastboot ROM MIUI **sweet_id_global** `V14.0.x.TKFIDXM` (resmi).
-2. Boot ke fastboot.
-3. Jalankan MiFlash (Windows) dengan opsi **clean all** (bukan clean all and lock), atau gunakan script fastboot ROM yang sesuai.
-4. Ini akan mengembalikan system/vendor/product/system_ext/boot/dtbo/super layout sesuai MIUI.
-5. Reboot, setup, verifikasi MIUI normal.
+## 6) Yang TIDAK disentuh
 
-### Opsi B: Manual fastboot (jika paham layout)
+- `super` dan seluruh logical partitions (`system`, `system_ext`, `product`, `vendor`, `odm`) — **tidak disentuh**.
+- `userdata` **tidak di-flash sebagai partisi image**; hanya diisi file `rootfs.img` + `android-rootfs.img`.
+- `vbmeta`, `abl`, `xbl`, `tz`, `modem`, `persist`, `metadata` — tidak disentuh.
 
-1. Boot ke fastboot/fastbootd sesuai kebutuhan image MIUI.
-2. Flash image MIUI yang relevan (boot, dtbo, super / logical partitions, recovery, vbmeta jika ada) dari paket fastboot TKFIDXM.
-3. `fastboot -w` / format userdata.
-4. Reboot.
+## 7) Catatan
 
-> **Penting:** jangan lock bootloader saat kondisi belum 100% stok MIUI cocok. Lock hanya jika sudah benar-benar kembali ke ROM resmi penuh.
-
-## 6) Catatan risiko
-
-- Ini port awal Halium 13: kemungkinan besar display/GPU/modem/audio/wifi belum stabil.
-- `userdata` akan dihapus.
-- `system` logical diganti GSI; restore butuh MIUI fastboot ROM atau backup super/logical.
-- Jangan flash vbmeta/ABL/xbl dari sumber tidak cocok.
-- Semua image ini adalah artifact CI untuk uji; verifikasi SHA256 dulu.
+- Port Halium 13 awal: kemungkinan besar fungsi selain display dasar belum stabil.
+- `dtbo` dari CI mungkin tidak diproduksi; jika display/touch bermasalah, coba dtbo dari MIUI/LOS yang cocok (setelah backup dtbo stok).
+- Verifikasi SHA256 sebelum pakai.

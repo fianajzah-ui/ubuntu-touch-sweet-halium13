@@ -81,15 +81,17 @@ Mengikuti pola `halium-generic-adaptation-build-tools` (lihat referensi pipa):
 - A-only (ada partisi recovery terpisah, bukan A/B virtual).
 - Cmdline: basis sm6150-common + `systempart=/dev/mapper/system` (keputusan dynamic partitions, A-only).
 
-## Keputusan dynamic partitions (Milestone 2)
+## Keputusan layout (Milestone 2, TERKUNCI)
 
-- Sweet **A-only** + **super dynamic** (logical: `system`, `system_ext`, `product`, `vendor`, `odm`).
-- `system.img` (Halium 13 GSI, `android9plus`, resmi UBports Jenkins) → flash ke logical **`system`** via **fastbootd**.
-- `ubuntu.img` / `rootfs.img` (UT 26.04 preview rootfs, resmi UBports CI) → flash ke **`userdata`** via **fastbootd** (fresh install, **userdata terhapus**).
-- `boot.img` → `boot` (fastboot), `dtbo.img` → `dtbo` (fastboot, jika dipakai).
-- `systempart=/dev/mapper/system` dipasang di cmdline karena logical system A-only bernama `system` (bukan `system_a`).
-- Alasan: jalur paling eksplisit untuk dynamic partitions sweet; vendor/odm/product/system_ext MIUI tetap utuh; restore bisa dilakukan dengan fastboot ROM MIUI **TKFIDXM**.
-- Detail urutan flash/restore: lihat `FLASH.md`.
+- **Super / dynamic partitions TIDAK DISENTUH.**
+- **Hanya `boot.img` yang di-flash** (ke partisi `boot`).
+- **Dua file image di userdata** (jalur initramfs-tools-halium `dynparts`):
+  - `rootfs.img` — rootfs UT 26.04-1.x (`/data/rootfs.img`)
+  - `android-rootfs.img` — Halium 13 GSI (`/data/android-rootfs.img`)
+- Tidak ada flash logical `system`, tidak ada flash `userdata` sebagai image partisi, tidak ada `systempart=`.
+- Bukti kode initramfs `dynparts` (`scripts/halium`): `identify_file_layout()` mendeteksi `/tmpmnt/rootfs.img` sebagai `file_layout="halium"`; `identify_android_image()` mendeteksi `/tmpmnt/android-rootfs.img` sebagai mode `rootfs`; mount loop dari `/tmpmnt/$ANDROID_IMAGE` saat `file_layout=="halium"`.
+- Restore cepat: flash `boot` stok kembali; hapus dua file image dari `/data`.
+- Detail urutan/backup/restore: lihat `FLASH.md`.
 
 ## Daftar config kernel Halium yang harus ditambah/dicek (sweet, 4.14)
 
