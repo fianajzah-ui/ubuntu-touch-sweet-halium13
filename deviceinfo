@@ -69,7 +69,8 @@ deviceinfo_kernel_cmdline="console=ttyMSM0,115200n8 earlycon=msm_geni_serial,0x8
 # Dynamic partition list (sm6150-common): odm product system system_ext vendor.
 deviceinfo_bootimg_tailtype="none"
 deviceinfo_use_unified_recovery="false"
-deviceinfo_has_recovery_partition="true"
+# sweet does have a recovery partition, but we don't build recovery.img in this milestone.
+deviceinfo_has_recovery_partition="false"
 
 # DTBO is separated (BOARD_KERNEL_SEPARATED_DTBO := true)
 # No prebuilt dtbo bundled in this repo. For first boot test, flash dtbo from the
