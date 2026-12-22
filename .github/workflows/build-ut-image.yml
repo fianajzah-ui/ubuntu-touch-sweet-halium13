@@ -82,7 +82,14 @@ jobs:
           if [ -d build-artifacts/workdir/tmp/partitions ]; then
             cp -av build-artifacts/workdir/tmp/partitions/* out/ || true
           fi
+          rm -rf build-artifacts
           ls -lah out/
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL || true
+          sudo docker image prune --all --force || true
+          df -h
 
       - name: Prepare UT rootfs image (rootfs.img)
         run: |
