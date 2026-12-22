@@ -68,15 +68,16 @@ Sweet (MIUI 14 A13) memakai **FBE (File-Based Encryption)**. Initramfs Halium (`
 
 Langkah:
 1. Boot ke TWRP.
-2. **Wipe → Format Data** (ketik `yes`). Ini menghapus enkripsi + membuat ext4 baru. (**Menghapus semua data user**.)
+2. **Wipe → Format Data** (ketik `yes`). Ini menghapus enkripsi dan memformat ulang userdata. (**Menghapus semua data user**.)
    - Jangan cuma "Wipe Data" biasa jika enkripsi masih aktif; gunakan **Format Data**.
-   - Alternatif setara: `fastboot -w` (wipe userdata) lalu pastikan jadi ext4; tapi lebih aman lakukan Format Data dari TWRP agar langsung ter-mount.
-3. Reboot ke TWRP lagi (atau mount ulang) supaya `/data` ter-mount sebagai ext4 unencrypted.
-4. Verifikasi `/data` bisa ditulis:
+   - **Penting:** Format Data TWRP **tidak selalu menghasilkan ext4**; tergantung recovery/device bisa memilih **f2fs**. Initramfs ini melakukan `e2fsck/resize2fs` dan mount ext4, jadi **filesystem harus ext4**.
+3. Reboot ke TWRP lagi (atau mount ulang) supaya `/data` ter-mount.
+4. **Verifikasi (jangan diskip, ini penentu):**
    ```bash
    adb shell mount | grep /data
    adb shell touch /data/.rwtest && adb shell rm /data/.rwtest && echo OK
    ```
+   Pastikan tipe filesystem adalah **ext4**. Jika hasilnya `f2fs`, format ulang userdata sebagai ext4 (mis. dari TWRP: Wipe → Advanced Wipe → Data → Repair/Change File System → Change → **ext4**, atau gunakan `mkfs.ext4` pada partisi userdata di recovery) lalu mount ulang dan verifikasi lagi.
 
 > Catatan: ini menyentuh isi userdata (format), **bukan** flash image userdata dan **bukan** menyentuh super/dynamic partition.
 
@@ -102,6 +103,16 @@ fastboot reboot
 ```
 
 **Jangan** jalankan `fastboot flash system ...`, `fastboot flash userdata <image> ...`, atau `fastboot reboot fastboot` untuk flash logical partition.
+
+### D. Catatan vbmeta / AVB (jika boot ditolak verifikasi)
+
+- Pola referensi **pipa (Halium 13)** tidak mencantumkan langkah disable-vbmeta terpisah di README/skrip flash-nya (hanya boot/dtbo/system). Artinya: **jangan flash vbmeta secara membabi buta**.
+- Tapi sweet punya partisi `vbmeta` (A-only) dan custom `boot.img` bisa ditolak AVB/verity pada sebagian perangkat/state.
+- **Jika** boot gagal karena verifikasi (mis. pesan verified boot / boot tidak lanjut setelah flash boot), gunakan vbmeta dari ROM MIUI TKFIDXM yang sama dan flash dengan verity/verification dimatikan:
+  ```bash
+  fastboot --disable-verity --disable-verification flash vbmeta vbmeta.img
+  ```
+- Gunakan `vbmeta.img` dari paket fastboot **MIUI TKFIDXM** yang sesuai (jangan file acak). Jika tidak ada masalah boot, **tidak perlu** sentuh vbmeta.
 
 ### D. Boot pertama
 - Boot pertama bisa lama (beberapa menit).
@@ -134,8 +145,9 @@ adb shell rm -f /data/rootfs.img /data/android-rootfs.img
 ## 6) Yang TIDAK disentuh
 
 - `super` dan seluruh logical partitions (`system`, `system_ext`, `product`, `vendor`, `odm`) — **tidak disentuh**.
-- `userdata` **tidak di-flash sebagai partisi image**; hanya diisi file `rootfs.img` + `android-rootfs.img`.
-- `vbmeta`, `abl`, `xbl`, `tz`, `modem`, `persist`, `metadata` — tidak disentuh.
+- `userdata` **tidak di-flash sebagai partisi image**; hanya diisi file `rootfs.img` + `android-rootfs.img` (isi filesystem diformat ext4 untuk FBE, bukan image-flash).
+- `vbmeta` **default tidak disentuh** (ikuti pola pipa). Hanya jika AVB memblok boot custom: flash `vbmeta.img` dari MIUI TKFIDXM dengan `--disable-verity --disable-verification`.
+- `abl`, `xbl`, `tz`, `modem`, `persist`, `metadata` — tidak disentuh.
 
 ## 7) Catatan
 
