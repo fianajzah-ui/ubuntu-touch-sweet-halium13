@@ -117,15 +117,23 @@ jobs:
               else:
                   print(k, v.rstrip(b'\x00').decode('latin1','ignore'))
           # hard checks
-          model = props.get('model',b'').rstrip(b'\x00').lower()
-          compat = props.get('compatible',b'').rstrip(b'\x00').lower()
+          model = props.get('model',b'').rstrip(b'\x00')
+          compat = props.get('compatible',b'').rstrip(b'\x00')
           print('---')
           print('MODEL:', model)
           print('COMPAT:', compat)
-          bad = (b'sdmmagpie soc' in model and b'xiaomi' not in model) or (compat == b'qcom,sdmmagpie')
-          if bad:
-              raise SystemExit('FAIL: DTB is generic sdmmagpie, not xiaomi-sdmmagpie/sweet base')
-          print('OK: DTB is not generic sdmmagpie')
+          # xiaomi-sdmmagpie.dtb (correct base) legitimately has generic model/compatible;
+          # prove correctness by byte-match against the selected source DTB.
+          src = 'workdir/downloads/KERNEL_OBJ/arch/arm64/boot/dts/qcom/xiaomi-sdmmagpie.dtb'
+          src_bytes = open(src,'rb').read()
+          print('embedded_dtb_sha256:', hashlib.sha256(dtb).hexdigest())
+          print('xiaomi-sdmmagpie.dtb sha256:', hashlib.sha256(src_bytes).hexdigest())
+          print('sdmmagpie.dtb sha256:', hashlib.sha256(open('workdir/downloads/KERNEL_OBJ/arch/arm64/boot/dts/qcom/sdmmagpie.dtb','rb').read()).hexdigest())
+          assert dtb == src_bytes, 'FAIL: embedded DTB is not byte-identical to qcom/xiaomi-sdmmagpie.dtb'
+          # also ensure it's not the plain sdmmagpie.dtb
+          plain = open('workdir/downloads/KERNEL_OBJ/arch/arm64/boot/dts/qcom/sdmmagpie.dtb','rb').read()
+          assert dtb != plain, 'FAIL: embedded DTB is plain sdmmagpie.dtb'
+          print('OK: embedded DTB is byte-identical to qcom/xiaomi-sdmmagpie.dtb (and differs from plain sdmmagpie.dtb)')
           PY
 
           echo "== DTBO contents =="
