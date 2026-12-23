@@ -149,9 +149,8 @@ jobs:
       - name: Compare boot.img properties vs old
         run: |
           set -euxo pipefail
-          OLD_SHA="a2b94adb3fdf646d89f5ae2d5c18ae5ed955b574a9a7d894696a51a7935c8404"
-          python3 - <<'PY'
-          import struct, hashlib
+          python3 -c "
+          import struct, hashlib, os, glob
           def info(path):
               data=open(path,'rb').read()
               fmt = '<8sIIIIIIIIII16s512s32s1024sIQIIQ'
@@ -159,15 +158,15 @@ jobs:
               names = ['magic','kernel_size','kernel_addr','ramdisk_size','ramdisk_addr','second_size','second_addr','tags_addr','page_size','header_version','os_version','product_name','cmdline','id','extra_cmdline','recovery_dtbo_size','recovery_dtbo_offset','header_size','dtb_size','dtb_addr']
               d=dict(zip(names,vals))
               d['cmdline']= (d['cmdline']+d['extra_cmdline']).rstrip(b'\x00').decode('latin1','ignore')
-              d['sha256']=hashlib.sha256(data).hexdigest()
-              d['size']=len(data)
+              d['sha256']=hashlib.sha256(data).hexdigest(); d['size']=len(data)
               return d
-                    import os,glob
           candidates=['out/boot.img','workdir/tmp/partitions/boot.img']
           path=next((c for c in candidates if os.path.exists(c)), None)
           if not path:
               g=glob.glob('workdir/**/boot.img', recursive=True); path=g[0] if g else None
+          assert path, 'boot.img not found'
           new=info(path)
+          print('BOOT_IMG_PATH='+path)
           print('NEW boot.img sha256:', new['sha256'])
           print('NEW boot.img size:', new['size'])
           print('header_version:', new['header_version'])
@@ -178,18 +177,18 @@ jobs:
           print('dtb_addr:', hex(new['dtb_addr']))
           print('cmdline:', new['cmdline'])
           print('os_version:', new['os_version'])
-          print('OLD sha256:', 'a2b94adb3fdf646d89f5ae2d5c18ae5ed955b574a9a7d894696a51a7935c8404')
-          print('NOTE: old DTB was generic qcom,sdmmagpie (398251 bytes). Only DTB should differ; kernel/ramdisk/cmdline/header same.')
-          # sanity checks
-          assert new['kernel_size']==19387817, new['kernel_size']
-          assert new['ramdisk_size']==6269787, new['ramdisk_size']
+          print('OLD sha256: a2b94adb3fdf646d89f5ae2d5c18ae5ed955b574a9a7d894696a51a7935c8404')
+          print('NOTE: old DTB generic qcom,sdmmagpie (398251B). Now xiaomi-sdmmagpie.dtb base. Only DTB differs; kernel/ramdisk/cmdline/header same.')
+          assert new['kernel_size']==19387817
+          assert new['ramdisk_size']==6269787
           assert new['page_size']==4096
           assert new['header_version']==2
           assert 'console=ttyMSM0' in new['cmdline']
-          print('SANITY OK: header/cmdline/kernel_size/ramdisk_size unchanged vs old')
-          PY
+          print('SANITY OK')
+          "
 
       - name: Collect final artifacts
+        if: always()
         run: |
           set -euxo pipefail
           mkdir -p final
@@ -222,6 +221,7 @@ jobs:
           cp SUMMARY.md "$GITHUB_STEP_SUMMARY" || true
 
       - name: Upload artifacts
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: sweet-boot-dtbo-fix
