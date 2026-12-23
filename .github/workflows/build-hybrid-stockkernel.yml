@@ -14,7 +14,7 @@ jobs:
       - name: Install deps
         run: |
           sudo apt-get update
-          sudo apt-get install -y python3 curl unzip android-sdk-libsparse-utils xz-utils
+          sudo apt-get install -y python3 curl unzip android-sdk-libsparse-utils xz-utils mkbootimg
 
       - name: Download base artifacts
         env:
