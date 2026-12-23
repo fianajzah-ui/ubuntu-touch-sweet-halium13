@@ -92,11 +92,10 @@ jobs:
       - name: Build boot.img (same params) + AVB footer
         run: |
           set -euxo pipefail
-          curl -sL -o mkbootimg.py https://raw.githubusercontent.com/LineageOS/android_system_tools_mkbootimg/lineage-20.0/mkbootimg.py
-          chmod +x mkbootimg.py
+          git clone --depth=1 -b lineage-20.0 https://github.com/LineageOS/android_system_tools_mkbootimg.git /tmp/mkbootimg
           META=work/meta.json
           CMDLINE=$(python3 -c "import json; print(json.load(open('$META'))['cmdline'])")
-          python3 mkbootimg.py \
+          python3 /tmp/mkbootimg/mkbootimg.py \
             --kernel work/kernel.bin \
             --ramdisk work/ramdisk.gz \
             --dtb work/dtb.bin \
