@@ -1,0 +1,182 @@
+name: Repack boot.img (lz4 ramdisk -> gzip)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  repack:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+      - name: Install deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends python3 python-is-python3 lz4 gzip xz-utils curl ca-certificates
+
+      - name: Download existing boot.img (b49b67f9 source)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euxo pipefail
+          mkdir -p in
+          curl -L -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${{ github.repository }}/actions/artifacts" | head -c 0 || true
+          # download via gh
+          curl -sL https://github.com/cli/cli/releases/download/v2.63.2/gh_2.63.2_linux_amd64.tar.gz | tar xz
+          ./gh_2.63.2_linux_amd64/bin/gh run download 51278114942 --repo "${{ github.repository }}" -n sweet-boot-dtbo-fix -D in
+          ls -lh in/
+          test -f in/boot.img
+
+      - name: Repack ramdisk lz4 -> gzip, keep everything else identical
+        run: |
+          set -euxo pipefail
+          python3 - <<'PY'
+          import struct, hashlib, os, subprocess, json
+          src='in/boot.img'
+          data=open(src,'rb').read()
+          fmt = '<8sIIIIIIIIII16s512s32s1024sIQIIQ'
+          size = struct.calcsize(fmt)
+          vals = list(struct.unpack(fmt, data[:size]))
+          names = ['magic','kernel_size','kernel_addr','ramdisk_size','ramdisk_addr','second_size','second_addr','tags_addr','page_size','header_version','os_version','product_name','cmdline','id','extra_cmdline','recovery_dtbo_size','recovery_dtbo_offset','header_size','dtb_size','dtb_addr']
+          d=dict(zip(names,vals))
+          ps=d['page_size']; ks=d['kernel_size']; rs=d['ramdisk_size']; ss=d['second_size']; dtb_size=d['dtb_size']
+          def page(n): return ((n+ps-1)//ps)*ps
+          k_off=ps
+          r_off=k_off+page(ks)
+          s_off=r_off+page(rs)
+          dtb_off=s_off+page(ss)
+          kernel=data[k_off:k_off+ks]
+          ramdisk=data[r_off:r_off+rs]
+          second=data[s_off:s_off+ss] if ss else b''
+          dtb=data[dtb_off:dtb_off+dtb_size]
+          os.makedirs('work', exist_ok=True)
+          open('work/kernel.bin','wb').write(kernel)
+          open('work/ramdisk.lz4','wb').write(ramdisk)
+          open('work/dtb.bin','wb').write(dtb)
+          # decode os version
+          ov=d['os_version']
+          A=(ov>>25)&0x7f; B=(ov>>18)&0x7f; C=(ov>>11)&0x7f
+          Y=((ov>>4)&0x7f)+2000; M=ov&0xf
+          os_version=f'{A}.{B}.{C}'
+          os_patch_level=f'{Y}-{M:02d}'
+          cmdline=(d['cmdline']+d['extra_cmdline']).rstrip(b'\x00').decode('latin1','ignore')
+          meta={
+            'kernel_sha256': hashlib.sha256(kernel).hexdigest(),
+            'ramdisk_lz4_sha256': hashlib.sha256(ramdisk).hexdigest(),
+            'dtb_sha256': hashlib.sha256(dtb).hexdigest(),
+            'cmdline': cmdline,
+            'page_size': ps,
+            'header_version': d['header_version'],
+            'kernel_addr': d['kernel_addr'],
+            'ramdisk_addr': d['ramdisk_addr'],
+            'second_addr': d['second_addr'],
+            'tags_addr': d['tags_addr'],
+            'dtb_addr': d['dtb_addr'],
+            'os_version': os_version,
+            'os_patch_level': os_patch_level,
+            'kernel_size': ks,
+            'ramdisk_size': rs,
+            'dtb_size': dtb_size,
+          }
+          open('work/meta.json','w').write(json.dumps(meta,indent=2))
+          print(json.dumps(meta,indent=2))
+          PY
+
+          # decompress lz4 ramdisk -> cpio, then gzip recompress
+          lz4 -d -f work/ramdisk.lz4 work/ramdisk.cpio
+          gzip -9 -n -c work/ramdisk.cpio > work/ramdisk.gz
+          echo "== sizes =="
+          ls -lh work/ramdisk.lz4 work/ramdisk.cpio work/ramdisk.gz
+
+      - name: Build boot.img (same params) + AVB footer
+        run: |
+          set -euxo pipefail
+          curl -sL -o mkbootimg.py https://raw.githubusercontent.com/LineageOS/android_system_tools_mkbootimg/lineage-20.0/mkbootimg.py
+          chmod +x mkbootimg.py
+          META=work/meta.json
+          CMDLINE=$(python3 -c "import json; print(json.load(open('$META'))['cmdline'])")
+          python3 mkbootimg.py \
+            --kernel work/kernel.bin \
+            --ramdisk work/ramdisk.gz \
+            --dtb work/dtb.bin \
+            --cmdline "$CMDLINE" \
+            --base 0x00000000 \
+            --kernel_offset 0x00008000 \
+            --ramdisk_offset 0x01000000 \
+            --second_offset 0x00000000 \
+            --tags_offset 0x00000100 \
+            --dtb_offset 0x01f00000 \
+            --pagesize 4096 \
+            --header_version 2 \
+            --os_version 13.0.0 \
+            --os_patch_level 2023-11 \
+            -o out_boot.img
+
+          # AVB hash footer (same as build-tools: partition_size 134217728, name boot)
+          git clone --depth=1 https://android.googlesource.com/platform/external/avb /tmp/avb
+          python3 /tmp/avb/avbtool.py add_hash_footer --image out_boot.img --partition_name boot --partition_size 134217728
+          ls -lh out_boot.img
+
+      - name: Verify repacked boot.img
+        run: |
+          set -euxo pipefail
+          python3 - <<'PY'
+          import struct, hashlib, json
+          meta=json.load(open('work/meta.json'))
+          data=open('out_boot.img','rb').read()
+          fmt = '<8sIIIIIIIIII16s512s32s1024sIQIIQ'
+          vals = struct.unpack(fmt, data[:struct.calcsize(fmt)])
+          names = ['magic','kernel_size','kernel_addr','ramdisk_size','ramdisk_addr','second_size','second_addr','tags_addr','page_size','header_version','os_version','product_name','cmdline','id','extra_cmdline','recovery_dtbo_size','recovery_dtbo_offset','header_size','dtb_size','dtb_addr']
+          d=dict(zip(names,vals))
+          ps=d['page_size']; ks=d['kernel_size']; rs=d['ramdisk_size']; ss=d['second_size']; dtb_size=d['dtb_size']
+          def page(n): return ((n+ps-1)//ps)*ps
+          k_off=ps; r_off=k_off+page(ks); s_off=r_off+page(rs); dtb_off=s_off+page(ss)
+          kernel=data[k_off:k_off+ks]
+          ramdisk=data[r_off:r_off+rs]
+          dtb=data[dtb_off:dtb_off+dtb_size]
+          cmdline=(d['cmdline']+d['extra_cmdline']).rstrip(b'\x00').decode('latin1','ignore')
+          print('boot.img size:', len(data))
+          print('boot.img sha256:', hashlib.sha256(data).hexdigest())
+          print('kernel sha256:', hashlib.sha256(kernel).hexdigest())
+          print('dtb sha256:', hashlib.sha256(dtb).hexdigest())
+          print('ramdisk first2:', ramdisk[:2].hex())
+          print('cmdline:', cmdline)
+          print('page_size:', ps, 'header_version:', d['header_version'])
+          print('ramdisk_size:', rs)
+          # checks
+          assert ramdisk[:2] == b'\x1f\x8b', 'ramdisk is not gzip'
+          assert hashlib.sha256(kernel).hexdigest() == meta['kernel_sha256'], 'kernel sha mismatch'
+          assert hashlib.sha256(dtb).hexdigest() == meta['dtb_sha256'], 'dtb sha mismatch'
+          assert cmdline == meta['cmdline'], 'cmdline mismatch'
+          assert ps == 4096
+          assert d['header_version'] == 2
+          # AVB footer present
+          assert data.rfind(b'AVBf') != -1, 'missing AVB footer'
+          print('ALL CHECKS OK')
+          # write summary
+          with open('SUMMARY.txt','w') as f:
+            f.write('boot.img (repacked gzip ramdisk, kernel+dtb unchanged)\n')
+            f.write(f"sha256: {hashlib.sha256(data).hexdigest()}\n")
+            f.write(f"size: {len(data)}\n")
+            f.write(f"kernel_sha256_unchanged: {hashlib.sha256(kernel).hexdigest()}\n")
+            f.write(f"dtb_sha256_unchanged: {hashlib.sha256(dtb).hexdigest()}\n")
+            f.write(f"ramdisk_format: gzip (1f8b)\n")
+            f.write(f"cmdline: {cmdline}\n")
+            f.write(f"header_version: {d['header_version']} page_size: {ps}\n")
+          PY
+          cat SUMMARY.txt
+          mkdir -p final
+          cp out_boot.img final/boot.img
+          cp SUMMARY.txt final/SUMMARY.txt
+          cd final && sha256sum boot.img | tee SHA256SUMS
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: sweet-boot-gzip-ramdisk
+          path: |
+            final/boot.img
+            final/SHA256SUMS
+            final/SUMMARY.txt
+          if-no-files-found: error
