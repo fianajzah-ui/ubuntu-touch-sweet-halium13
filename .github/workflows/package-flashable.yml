@@ -13,7 +13,7 @@ env:
   HALIUM_GSI_URL: https://ci.ubports.com/job/UBportsCommunityPortsJenkinsCI/job/ubports%252Fporting%252Fcommunity-ports%252Fjenkins-ci%252Fgeneric_arm64/job/halium-13.0/lastSuccessfulBuild/artifact/halium_halium_arm64.tar.xz
 
 jobs:
-  package:
+  rootfs:
     runs-on: ubuntu-22.04
     timeout-minutes: 60
     steps:
@@ -22,24 +22,21 @@ jobs:
 
       - name: Free disk space
         run: |
-          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL || true
-          sudo rm -rf /usr/local/share/boost /usr/share/swift /usr/local/.ghcup /usr/share/miniconda || true
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost || true
           sudo docker image prune --all --force || true
-          sudo swapoff -a || true
-          sudo rm -f /mnt/swapfile || true
           df -h
 
       - name: Install dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            git img2simg jq sudo wget xz-utils zstd python3 ca-certificates curl fakeroot android-sdk-libsparse-utils
+            git img2simg jq sudo wget xz-utils python3 ca-certificates curl fakeroot android-sdk-libsparse-utils
 
       - name: Clone build tools
         run: |
           git clone https://gitlab.com/ubports/porting/community-ports/halium-generic-adaptation-build-tools.git build
 
-      - name: Download device build artifacts
+      - name: Download device build artifacts (device tarball only)
         uses: actions/download-artifact@v4
         with:
           name: sweet-device-build
@@ -55,43 +52,97 @@ jobs:
             cp -av build-artifacts/workdir/tmp/partitions/* out/ || true
           fi
           rm -rf build-artifacts
-          ls -lah out/
+          df -h
 
-      - name: Prepare UT rootfs image (rootfs.img)
+      - name: Build rootfs.img (UT) and clean sources
         run: |
           set -euxo pipefail
           DEVICE="$(source deviceinfo && echo $deviceinfo_codename)"
-          # Save disk: delete source rootfs tarball after extraction; skip GSI download (fetched separately)
+          # Save disk: delete source rootfs tarball after extraction; skip GSI download
           sed -i 's|XZ_OPT="-T0" tar xpzf "../$file" --numeric-owner -C system|XZ_OPT="-T0" tar xpzf "../$file" --numeric-owner -C system\nrm -f "../$file"|' build/prepare-fake-ota.sh
           python3 -c "p='build/prepare-fake-ota.sh'; s=open(p).read(); a=s.find('# Device-generic tarball (Halium GSI)'); b=s.find('# Device tarball'); open(p,'w').write(s[:a]+'# GSI skipped (android-rootfs.img fetched separately)\n\n'+s[b:] if a!=-1 and b!=-1 else s)"
           ./build/prepare-fake-ota.sh out/device_${DEVICE}.tar.xz ota
+          # free device tarball copy
+          rm -rf out
           mkdir -p out_flashable
           sed -i 's/rm -f removed/rm -f removed 2>\/dev\/null || true/g' build/system-image-from-ota.sh
           ./build/system-image-from-ota.sh ota/ubuntu_command out_flashable
           rm -rf ota
           ls -lah out_flashable/
+          df -h
 
-      - name: Fetch Halium 13 android-rootfs.img (official GSI)
+      - name: Upload rootfs artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: sweet-rootfs
+          path: out_flashable/rootfs.img
+          if-no-files-found: error
+
+  gsi:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost || true
+          sudo docker image prune --all --force || true
+          df -h
+
+      - name: Download and extract android-rootfs.img
         run: |
           set -euxo pipefail
-          mkdir -p gsi
-          curl -fL "$HALIUM_GSI_URL" -o gsi/halium_halium_arm64.tar.xz
-          tar -xJf gsi/halium_halium_arm64.tar.xz -C gsi system/var/lib/lxc/android/android-rootfs.img
-          mv gsi/system/var/lib/lxc/android/android-rootfs.img out_flashable/android-rootfs.img
-          rm -rf gsi
-          ls -lah out_flashable/android-rootfs.img
+          mkdir -p out
+          curl -fL "$HALIUM_GSI_URL" -o halium_halium_arm64.tar.xz
+          tar -xJf halium_halium_arm64.tar.xz system/var/lib/lxc/android/android-rootfs.img
+          mv system/var/lib/lxc/android/android-rootfs.img out/android-rootfs.img
+          rm -rf halium_halium_arm64.tar.xz system
+          ls -lah out/
+
+      - name: Upload GSI artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: sweet-gsi
+          path: out/android-rootfs.img
+          if-no-files-found: error
+
+  assemble:
+    needs: [rootfs, gsi]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout port repo
+        uses: actions/checkout@v4
+
+      - name: Download boot artifact from build run
+        uses: actions/download-artifact@v4
+        with:
+          name: sweet-device-build
+          run-id: ${{ inputs.build_run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: build-artifacts
+
+      - name: Download rootfs artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: sweet-rootfs
+          path: parts
+
+      - name: Download GSI artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: sweet-gsi
+          path: parts
 
       - name: Assemble final artifacts (two-file userdata layout)
         run: |
           set -euxo pipefail
-          if [ -f out/boot.img ]; then cp -av out/boot.img out_flashable/boot.img; fi
-          if [ -f out/dtbo.img ]; then cp -av out/dtbo.img out_flashable/dtbo.img; fi
-          if [ -f out_flashable/rootfs.img ]; then
-            echo "rootfs.img present"
-          elif [ -f out_flashable/ubuntu.img ]; then
-            mv -v out_flashable/ubuntu.img out_flashable/rootfs.img
-          fi
-          rm -f out_flashable/system.img out_flashable/ubuntu.img
+          mkdir -p out_flashable
+          cp -av build-artifacts/out/boot.img out_flashable/boot.img || \
+            cp -av build-artifacts/workdir/tmp/partitions/boot.img out_flashable/boot.img
+          if [ -f build-artifacts/out/dtbo.img ]; then cp -av build-artifacts/out/dtbo.img out_flashable/dtbo.img; fi
+          cp -av parts/rootfs.img out_flashable/rootfs.img
+          cp -av parts/android-rootfs.img out_flashable/android-rootfs.img
+          rm -rf build-artifacts parts
           ls -lah out_flashable/
 
       - name: Generate SHA256SUMS and summary
