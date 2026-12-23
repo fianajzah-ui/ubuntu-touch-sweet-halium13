@@ -1,0 +1,151 @@
+name: Build hybrid boot (stock kernel + Halium ramdisk)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  hybrid:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Install deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3 curl unzip android-sdk-libsparse-utils xz-utils
+
+      - name: Download base artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euxo pipefail
+          mkdir -p ours stock out
+          gh run download 51284714907 --repo fianajzah-ui/ubuntu-touch-sweet-halium13 -n sweet-boot-gzip-ramdisk -D ours
+          gh run download 51328251610 --repo fianajzah-ui/ubuntu-touch-sweet-halium13 -n stock-tkfidXM-boot -D stock
+          ls -lh ours/ stock/
+
+      - name: Unpack, repack hybrid (stock kernel only), verify
+        run: |
+          set -euxo pipefail
+          python3 - <<'PY2'
+          import struct,hashlib,gzip,os,subprocess,sys
+
+          def read_boot(path):
+            data=open(path,'rb').read()
+            fmt = '<8sIIIIIIIIII16s512s32s1024sIQIIQ'
+            keys = ['magic','kernel_size','kernel_addr','ramdisk_size','ramdisk_addr','second_size','second_addr','tags_addr','page_size','header_version','os_version','product_name','cmdline','id','extra_cmdline','recovery_dtbo_size','recovery_dtbo_offset','header_size','dtb_size','dtb_addr']
+            d=dict(zip(keys, struct.unpack(fmt, data[:struct.calcsize(fmt)])))
+            ps=d['page_size']; ks=d['kernel_size']; rs=d['ramdisk_size']; ss=d['second_size']; ds=d['dtb_size']
+            def page(n): return ((n+ps-1)//ps)*ps
+            k_off=ps; r_off=k_off+page(ks); s_off=r_off+page(rs); d_off=s_off+page(ss)
+            parts={
+              'kernel': data[k_off:k_off+ks],
+              'ramdisk': data[r_off:r_off+rs],
+              'second': data[s_off:s_off+ss],
+              'dtb': data[d_off:d_off+ds],
+              'data': data,
+            }
+            d['cmdline_str']=(d['cmdline']+d['extra_cmdline']).rstrip(b'\x00').decode('latin1','ignore')
+            return d,parts
+
+          stock_h, stock_p = read_boot('stock/stock_boot_tkfidxm.img')
+          ours_h, ours_p = read_boot('ours/boot.img')
+
+          # ONE VARIABLE ONLY: kernel from stock, everything else from ours (aa056fb3)
+          kernel = stock_p['kernel']
+          ramdisk = ours_p['ramdisk']
+          dtb = ours_p['dtb']
+          cmdline = ours_h['cmdline_str']
+
+          assert ramdisk[:2]==b'\x1f\x8b', 'our ramdisk must be gzip'
+          assert dtb[:4]==b'\xd0\x0d\xfe\xed', 'our dtb must be fdt'
+          assert kernel[:2]==b'\x1f\x8b', 'stock kernel must be gzip image'
+          print('stock kernel sha256', hashlib.sha256(kernel).hexdigest(), 'size', len(kernel))
+          print('our   kernel sha256', hashlib.sha256(ours_p["kernel"]).hexdigest(), 'size', len(ours_p["kernel"]))
+          print('our ramdisk sha256', hashlib.sha256(ramdisk).hexdigest(), 'size', len(ramdisk))
+          print('our dtb     sha256', hashlib.sha256(dtb).hexdigest(), 'size', len(dtb))
+          print('cmdline:', cmdline)
+          print('header: version', ours_h['header_version'], 'page_size', ours_h['page_size'])
+          print('addrs kernel/ramdisk/tags/dtb', hex(ours_h['kernel_addr']), hex(ours_h['ramdisk_addr']), hex(ours_h['tags_addr']), hex(ours_h['dtb_addr']))
+
+          # confirm only kernel differs vs ours
+          assert ramdisk == ours_p['ramdisk']
+          assert dtb == ours_p['dtb']
+          assert cmdline == ours_h['cmdline_str']
+          assert kernel == stock_p['kernel']
+          assert kernel != ours_p['kernel']
+
+          open('/tmp/kernel','wb').write(kernel)
+          open('/tmp/ramdisk','wb').write(ramdisk)
+          open('/tmp/dtb','wb').write(dtb)
+
+          base = ours_h['kernel_addr'] - 0x8000
+          kernel_offset = ours_h['kernel_addr'] - base
+          ramdisk_offset = ours_h['ramdisk_addr'] - base
+          tags_offset = ours_h['tags_addr'] - base
+          dtb_offset = ours_h['dtb_addr'] - base
+          os_version = ours_h['os_version']
+          os_ver_s = f"{(os_version>>25)&0x7f}.{(os_version>>18)&0x7f}.{(os_version>>11)&0x7f}"
+          os_patch_s = f"{((os_version>>4)&0x7f)+2000}-{os_version&0xf:02d}"
+
+          cmd = [
+            'mkbootimg',
+            '--kernel','/tmp/kernel',
+            '--ramdisk','/tmp/ramdisk',
+            '--dtb','/tmp/dtb',
+            '--cmdline', cmdline,
+            '--base', hex(base),
+            '--kernel_offset', hex(kernel_offset),
+            '--ramdisk_offset', hex(ramdisk_offset),
+            '--tags_offset', hex(tags_offset),
+            '--dtb_offset', hex(dtb_offset),
+            '--pagesize', str(ours_h['page_size']),
+            '--header_version', str(ours_h['header_version']),
+            '--os_version', os_ver_s,
+            '--os_patch_level', os_patch_s,
+            '-o','/tmp/boot-new.img'
+          ]
+          print('CMD:', ' '.join(cmd))
+          subprocess.check_call(cmd)
+
+          new=open('/tmp/boot-new.img','rb').read()
+          nh, np = read_boot('/tmp/boot-new.img')
+          print('== VERIFY NEW ==')
+          print('new sha256', hashlib.sha256(new).hexdigest())
+          print('new size', len(new))
+          print('kernel match stock:', hashlib.sha256(np['kernel']).hexdigest() == hashlib.sha256(kernel).hexdigest())
+          print('ramdisk match ours:', hashlib.sha256(np['ramdisk']).hexdigest() == hashlib.sha256(ramdisk).hexdigest())
+          print('dtb match ours:', hashlib.sha256(np['dtb']).hexdigest() == hashlib.sha256(dtb).hexdigest())
+          print('cmdline match ours:', nh['cmdline_str'] == cmdline)
+          print('header v2/pagesize:', nh['header_version'], nh['page_size'])
+          print('ramdisk gzip:', np['ramdisk'][:2]==b'\x1f\x8b')
+          assert np['kernel'] == kernel
+          assert np['ramdisk'] == ramdisk
+          assert np['dtb'] == dtb
+          assert nh['cmdline_str'] == cmdline
+          assert nh['header_version'] == 2
+          assert nh['page_size'] == 4096
+          open('out/boot-hybrid-stockkernel.img','wb').write(new)
+          open('out/boot-hybrid-stockkernel.img.sha256','w').write(hashlib.sha256(new).hexdigest()+"  boot-hybrid-stockkernel.img\n")
+          info = (
+            f"HYBRID (one variable vs aa056fb3):\n"
+            f"  kernel = STOCK TKFIDXM (sha256 {hashlib.sha256(kernel).hexdigest()}, size {len(kernel)})\n"
+            f"  ramdisk= OURS halium gzip (sha256 {hashlib.sha256(ramdisk).hexdigest()}, size {len(ramdisk)})\n"
+            f"  dtb    = OURS xiaomi-sdmmagpie.dtb (sha256 {hashlib.sha256(dtb).hexdigest()}, size {len(dtb)})\n"
+            f"  cmdline= OURS ({cmdline})\n"
+            f"  base   = aa056fb340508a1b911d8aa83dec0deb19d6b0d4f17c9bef0d7b14ce2eeb5298 (128M)\n"
+            f"new sha256 = {hashlib.sha256(new).hexdigest()}  size={len(new)}\n"
+          )
+          open('out/INFO.txt','w').write(info)
+          print(info)
+          PY2
+          ls -lh out/
+
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: sweet-boot-hybrid-stockkernel
+          path: out/*
+          if-no-files-found: error
