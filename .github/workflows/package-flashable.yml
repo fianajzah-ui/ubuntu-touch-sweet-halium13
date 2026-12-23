@@ -69,10 +69,15 @@ jobs:
           sudo mount -o loop out_flashable/rootfs.img mnt
           sudo tar -xzf work/rootfs.tar.gz -C mnt --numeric-owner
           rm -f work/rootfs.tar.gz
-          sudo mkdir -p mnt/system/etc/init mnt/system/etc/default
-          printf 'start on startup\nexec /usr/sbin/sshd -D -o PasswordAuthentication=yes -o PermitEmptyPasswords=yes\n' | sudo tee mnt/system/etc/init/ssh.override >/dev/null
-          printf 'start on startup\nexec /bin/bash /usr/bin/usb-tethering\n' | sudo tee mnt/system/etc/init/usb-tethering.conf >/dev/null
-          printf 'ADBD_SECURE=0\n' | sudo tee mnt/system/etc/default/adbd >/dev/null
+          # rootfs layout may be mnt/etc or mnt/system/etc depending on tarball; handle both
+          for base in mnt mnt/system; do
+            if [ -d "$base/etc" ]; then
+              sudo mkdir -p "$base/etc/init" "$base/etc/default"
+              printf 'start on startup\nexec /usr/sbin/sshd -D -o PasswordAuthentication=yes -o PermitEmptyPasswords=yes\n' | sudo tee "$base/etc/init/ssh.override" >/dev/null
+              printf 'start on startup\nexec /bin/bash /usr/bin/usb-tethering\n' | sudo tee "$base/etc/init/usb-tethering.conf" >/dev/null
+              printf 'ADBD_SECURE=0\n' | sudo tee "$base/etc/default/adbd" >/dev/null
+            fi
+          done
           sudo umount mnt
           e2fsck -fy out_flashable/rootfs.img || true
           df -h
