@@ -1,0 +1,210 @@
+name: Build boot+dtbo (DTB fix)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+    paths:
+      - deviceinfo
+      - build.sh
+      - kernel/halium.config
+      - .github/workflows/build-boot-dtbo.yml
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    steps:
+      - name: Checkout port repo
+        uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            git img2simg jq sudo wget xz-utils python3 python-is-python3 ca-certificates curl unzip \
+            bc bison build-essential cpio flex libssl-dev libelf-dev libncurses5-dev \
+            kmod rsync device-tree-compiler lld dwarves
+
+      - name: Build kernel + boot image (via build.sh)
+        run: |
+          set -euxo pipefail
+          chmod +x build.sh
+          ./build.sh -b workdir
+        env:
+          TMPDIR: /home/runner/work/_temp
+
+      - name: Create dtbo.img (sweet overlay)
+        run: |
+          set -euxo pipefail
+          KERNEL_OBJ="$(pwd)/workdir/downloads/KERNEL_OBJ"
+          DTBO_SRC="$KERNEL_OBJ/arch/arm64/boot/dts/qcom/sweet-sdmmagpie-overlay.dtbo"
+          test -f "$DTBO_SRC"
+          echo "DTBO_SRC=$DTBO_SRC"
+          ls -lh "$DTBO_SRC"
+          git clone --depth=1 https://android.googlesource.com/platform/system/libufdt /tmp/libufdt
+          python3 /tmp/libufdt/utils/src/mkdtboimg.py create out/dtbo.img "$DTBO_SRC"
+          echo "== dtbo.img created =="
+          ls -lh out/dtbo.img
+
+      - name: Verify DTB/DTBO (required)
+        run: |
+          set -euxo pipefail
+          KERNEL_OBJ="$(pwd)/workdir/downloads/KERNEL_OBJ"
+          echo "== Selected DTB (must be xiaomi-sdmmagpie.dtb) =="
+          # Show which dtb build-tools used (from out/dtb or by recomputing)
+          DTB_USED="$KERNEL_OBJ/../sweet.dtb"
+          if [ -f "$DTB_USED" ]; then
+            echo "DTB_USED=$DTB_USED"
+            ls -lh "$DTB_USED"
+            sha256sum "$DTB_USED"
+          fi
+          echo "== DTB source candidates =="
+          ls -lh "$KERNEL_OBJ/arch/arm64/boot/dts/qcom/"*sdmmagpie*.dtb || true
+          echo "== Verify xiaomi-sdmmagpie.dtb exists =="
+          test -f "$KERNEL_OBJ/arch/arm64/boot/dts/qcom/xiaomi-sdmmagpie.dtb"
+          echo "XIAOMI_SDMMAGPIE_DTB=$KERNEL_OBJ/arch/arm64/boot/dts/qcom/xiaomi-sdmmagpie.dtb"
+
+          echo "== Extract DTB from final boot.img and show model/compatible =="
+          python3 - <<'PY'
+          import struct, hashlib, os
+          path='out/boot.img'
+          data=open(path,'rb').read()
+          print('boot.img size', len(data))
+          print('boot.img sha256', hashlib.sha256(data).hexdigest())
+          fmt = '<8sIIIIIIIIII16s512s32s1024sIQIIQ'
+          vals = struct.unpack(fmt, data[:struct.calcsize(fmt)])
+          names = ['magic','kernel_size','kernel_addr','ramdisk_size','ramdisk_addr','second_size','second_addr','tags_addr','page_size','header_version','os_version','product_name','cmdline','id','extra_cmdline','recovery_dtbo_size','recovery_dtbo_offset','header_size','dtb_size','dtb_addr']
+          d=dict(zip(names,vals))
+          ps=d['page_size']; ks=d['kernel_size']; rs=d['ramdisk_size']; ss=d['second_size']; dtb_size=d['dtb_size']
+          def page(n): return ((n+ps-1)//ps)*ps
+          off = ps + page(ks) + page(rs) + page(ss)
+          dtb = data[off:off+dtb_size]
+          h = struct.unpack('>IIIIIIIIII', dtb[:40])
+          tot, off_struct, off_strings, off_mem, ver, last, bootcpu, sz_strings, sz_struct = h[1:]
+          strings = dtb[off_strings:off_strings+sz_strings]
+          def get_str(o):
+              end=strings.find(b'\x00',o); return strings[o:end]
+          p=off_struct
+          assert struct.unpack('>I', dtb[p:p+4])[0]==1
+          p+=4
+          end=dtb.find(b'\x00',p); p=end+1; p=(p+3)&~3
+          props={}
+          while True:
+              token=struct.unpack('>I', dtb[p:p+4])[0]
+              if token!=3: break
+              plen,nameoff=struct.unpack('>II', dtb[p+4:p+12])
+              pname=get_str(nameoff).decode('latin1','ignore')
+              val=dtb[p+12:p+12+plen]
+              props[pname]=val
+              p=p+12+plen
+              p=(p+3)&~3
+          for k in ['model','compatible','qcom,msm-id','qcom,board-id','qcom,msm-name']:
+              v=props.get(k)
+              if v is None: 
+                  print(k, None); continue
+              if k in ('qcom,msm-id','qcom,board-id'):
+                  vals2=[]
+                  for i in range(0,len(v),4):
+                      if i+4<=len(v): vals2.append(hex(struct.unpack('>I', v[i:i+4])[0]))
+                  print(k, vals2)
+              else:
+                  print(k, v.rstrip(b'\x00').decode('latin1','ignore'))
+          # hard checks
+          model = props.get('model',b'').rstrip(b'\x00').lower()
+          compat = props.get('compatible',b'').rstrip(b'\x00').lower()
+          print('---')
+          print('MODEL:', model)
+          print('COMPAT:', compat)
+          bad = (b'sdmmagpie soc' in model and b'xiaomi' not in model) or (compat == b'qcom,sdmmagpie')
+          if bad:
+              raise SystemExit('FAIL: DTB is generic sdmmagpie, not xiaomi-sdmmagpie/sweet base')
+          print('OK: DTB is not generic sdmmagpie')
+          PY
+
+          echo "== DTBO contents =="
+          python3 /tmp/libufdt/utils/src/mkdtboimg.py dump out/dtbo.img || true
+          echo "== dtbo sha256/size =="
+          ls -lh out/dtbo.img
+          sha256sum out/dtbo.img
+
+      - name: Compare boot.img properties vs old
+        run: |
+          set -euxo pipefail
+          OLD_SHA="a2b94adb3fdf646d89f5ae2d5c18ae5ed955b574a9a7d894696a51a7935c8404"
+          python3 - <<'PY'
+          import struct, hashlib
+          def info(path):
+              data=open(path,'rb').read()
+              fmt = '<8sIIIIIIIIII16s512s32s1024sIQIIQ'
+              vals = struct.unpack(fmt, data[:struct.calcsize(fmt)])
+              names = ['magic','kernel_size','kernel_addr','ramdisk_size','ramdisk_addr','second_size','second_addr','tags_addr','page_size','header_version','os_version','product_name','cmdline','id','extra_cmdline','recovery_dtbo_size','recovery_dtbo_offset','header_size','dtb_size','dtb_addr']
+              d=dict(zip(names,vals))
+              d['cmdline']= (d['cmdline']+d['extra_cmdline']).rstrip(b'\x00').decode('latin1','ignore')
+              d['sha256']=hashlib.sha256(data).hexdigest()
+              d['size']=len(data)
+              return d
+          new=info('out/boot.img')
+          print('NEW boot.img sha256:', new['sha256'])
+          print('NEW boot.img size:', new['size'])
+          print('header_version:', new['header_version'])
+          print('page_size:', new['page_size'])
+          print('kernel_size:', new['kernel_size'])
+          print('ramdisk_size:', new['ramdisk_size'])
+          print('dtb_size:', new['dtb_size'])
+          print('dtb_addr:', hex(new['dtb_addr']))
+          print('cmdline:', new['cmdline'])
+          print('os_version:', new['os_version'])
+          print('OLD sha256:', 'a2b94adb3fdf646d89f5ae2d5c18ae5ed955b574a9a7d894696a51a7935c8404')
+          print('NOTE: old DTB was generic qcom,sdmmagpie (398251 bytes). Only DTB should differ; kernel/ramdisk/cmdline/header same.')
+          # sanity checks
+          assert new['kernel_size']==19387817, new['kernel_size']
+          assert new['ramdisk_size']==6269787, new['ramdisk_size']
+          assert new['page_size']==4096
+          assert new['header_version']==2
+          assert 'console=ttyMSM0' in new['cmdline']
+          print('SANITY OK: header/cmdline/kernel_size/ramdisk_size unchanged vs old')
+          PY
+
+      - name: Collect final artifacts
+        run: |
+          set -euxo pipefail
+          mkdir -p final
+          cp -av out/boot.img final/boot.img
+          cp -av out/dtbo.img final/dtbo.img
+          # include dtb for inspection
+          KERNEL_OBJ="$(pwd)/workdir/downloads/KERNEL_OBJ"
+          cp -av "$KERNEL_OBJ/arch/arm64/boot/dts/qcom/xiaomi-sdmmagpie.dtb" final/xiaomi-sdmmagpie.dtb || true
+          cp -av "$KERNEL_OBJ/arch/arm64/boot/dts/qcom/sweet-sdmmagpie-overlay.dtbo" final/sweet-sdmmagpie-overlay.dtbo || true
+          cd final
+          sha256sum boot.img dtbo.img *.dtb *.dtbo 2>/dev/null | tee SHA256SUMS || sha256sum boot.img dtbo.img | tee SHA256SUMS
+          {
+            echo "# boot+dtbo (DTB fix) - sweet Halium 13"
+            echo
+            echo "- DTB: qcom/xiaomi-sdmmagpie.dtb (sweet overlay base)"
+            echo "- DTBO: qcom/sweet-sdmmagpie-overlay.dtbo"
+            echo "- rootfs.img / android-rootfs.img: NOT rebuilt (use existing on device)"
+            echo
+            echo "## Files"
+            ls -lh
+            echo
+            echo "## SHA256"
+            echo '```'
+            cat SHA256SUMS
+            echo '```'
+          } > SUMMARY.md
+          cat SUMMARY.md
+          cp SUMMARY.md "$GITHUB_STEP_SUMMARY" || true
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: sweet-boot-dtbo-fix
+          path: |
+            final/boot.img
+            final/dtbo.img
+            final/xiaomi-sdmmagpie.dtb
+            final/sweet-sdmmagpie-overlay.dtbo
+            final/SHA256SUMS
+            final/SUMMARY.md
+          if-no-files-found: error

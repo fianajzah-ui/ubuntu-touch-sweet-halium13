@@ -48,6 +48,11 @@ deviceinfo_bootimg_partition_size="134217728"   # 128 MiB (BOARD_BOOTIMAGE_PARTI
 deviceinfo_bootimg_os_version="13"
 deviceinfo_bootimg_os_patch_level="2023-11"
 
+# DTB/DTBO (sweet/sm6150) - MUST be device-specific, not generic sdmmagpie.dtb
+# sweet overlay base per kernel Makefile: sweet-sdmmagpie-overlay.dtbo-base := xiaomi-sdmmagpie.dtb
+deviceinfo_dtb="qcom/xiaomi-sdmmagpie.dtb"
+deviceinfo_dtbo="qcom/sweet-sdmmagpie-overlay.dtbo"
+
 deviceinfo_flash_pagesize="4096"
 deviceinfo_flash_offset_base="0x00000000"
 deviceinfo_flash_offset_kernel="0x00008000"

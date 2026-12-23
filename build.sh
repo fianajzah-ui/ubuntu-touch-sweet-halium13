@@ -68,8 +68,13 @@ fi'''
 new='''if [ "$deviceinfo_bootimg_header_version" -eq 2 ]; then
     # Halium port: dtb optional guard (avoid empty --dtb arg)
     if [ -z "$DTB" ]; then
-        DTB="$(find "$KERNEL_OBJ/arch/$ARCH/boot/dts/qcom" -maxdepth 1 \( -name 'sm6150-idp.dtb' -o -name 'sdmmagpie-idp.dtb' -o -name 'xiaomi-sdmmagpie.dtb' -o -name 'sm6150.dtb' -o -name 'sdmmagpie.dtb' \) 2>/dev/null | head -1)"
-        [ -z "$DTB" ] && DTB="$(find "$KERNEL_OBJ/arch/$ARCH/boot/dts/qcom" -maxdepth 1 -name '*.dtb' 2>/dev/null | head -1)"
+        # sweet: MUST use xiaomi-sdmmagpie.dtb (overlay base), NEVER generic sdmmagpie.dtb
+        DTB="$(find "$KERNEL_OBJ/arch/$ARCH/boot/dts/qcom" -maxdepth 1 -name 'xiaomi-sdmmagpie.dtb' 2>/dev/null | head -1)"
+        if [ -z "$DTB" ]; then
+            echo "ERROR: xiaomi-sdmmagpie.dtb not found (refusing generic sdmmagpie.dtb)" >&2
+            find "$KERNEL_OBJ/arch/$ARCH/boot/dts/qcom" -maxdepth 1 -name '*.dtb' 2>/dev/null | sort >&2 || true
+            exit 1
+        fi
     fi
     if [ -n "$DTB" ]; then
         EXTRA_ARGS+=" --dtb $DTB --dtb_offset $deviceinfo_flash_offset_dtb"
