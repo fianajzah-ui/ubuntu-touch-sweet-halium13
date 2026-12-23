@@ -1,0 +1,78 @@
+name: Extract stock boot (TKFIDXM)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  extract:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - name: Install deps
+        run: sudo apt-get update && sudo apt-get install -y python3 curl ca-certificates
+
+      - name: Stream-extract boot.img/dtbo.img/vbmeta.img from fastboot ROM
+        run: |
+          set -euxo pipefail
+          URL="https://cdnorg.d.miui.com/V14.0.2.0.TKFIDXM/sweet_id_global_images_V14.0.2.0.TKFIDXM_20230321.0000.00_13.0_id_8e9aac828d.tgz"
+          mkdir -p out
+          # stream extract selected images (no full tgz stored)
+          curl -L --fail "$URL" | tar -xzv -C out --wildcards --no-anchored 'boot.img' 'dtbo.img' 'vbmeta.img' 2>&1 | tail -20
+          echo "== found =="
+          find out -type f -name '*.img' -ls
+          # flatten
+          mkdir -p flat
+          find out -type f -name 'boot.img' -exec cp -av {} flat/boot_stock_tkfidXM.img \;
+          find out -type f -name 'dtbo.img' -exec cp -av {} flat/dtbo_stock_tkfidXM.img \; || true
+          find out -type f -name 'vbmeta.img' -exec cp -av {} flat/vbmeta_stock_tkfidXM.img \; || true
+          ls -lh flat/
+
+      - name: Analyze stock boot
+        run: |
+          set -euxo pipefail
+          python3 - <<'PY'
+          import struct,hashlib,gzip,os
+          def analyze(path):
+            data=open(path,'rb').read()
+            fmt = '<8sIIIIIIIIII16s512s32s1024sIQIIQ'
+            vals = struct.unpack(fmt, data[:struct.calcsize(fmt)])
+            names = ['magic','kernel_size','kernel_addr','ramdisk_size','ramdisk_addr','second_size','second_addr','tags_addr','page_size','header_version','os_version','product_name','cmdline','id','extra_cmdline','recovery_dtbo_size','recovery_dtbo_offset','header_size','dtb_size','dtb_addr']
+            d=dict(zip(names,vals))
+            ps=d['page_size']; ks=d['kernel_size']; rs=d['ramdisk_size']; ss=d['second_size']; dtb_size=d['dtb_size']
+            def page(n): return ((n+ps-1)//ps)*ps
+            k_off=ps; r_off=k_off+page(ks); s_off=r_off+page(rs); dtb_off=s_off+page(ss)
+            kernel=data[k_off:k_off+ks]; ramdisk=data[r_off:r_off+rs]; dtb=data[dtb_off:dtb_off+dtb_size]
+            ov=d['os_version']; A=(ov>>25)&0x7f; B=(ov>>18)&0x7f; C=(ov>>11)&0x7f; Y=((ov>>4)&0x7f)+2000; M=ov&0xf
+            print('path',path)
+            print('size',len(data),'sha256',hashlib.sha256(data).hexdigest())
+            print('header_version',d['header_version'],'page_size',ps)
+            print('kernel_size',ks,'kernel_addr',hex(d['kernel_addr']))
+            print('ramdisk_size',rs,'ramdisk_addr',hex(d['ramdisk_addr']))
+            print('dtb_size',dtb_size,'dtb_addr',hex(d['dtb_addr']))
+            print('tags_addr',hex(d['tags_addr']))
+            print('os_version',f'{A}.{B}.{C}','patch',f'{Y}-{M:02d}')
+            cmd=(d['cmdline']+d['extra_cmdline']).rstrip(b'\x00').decode('latin1','ignore')
+            print('cmdline:',cmd)
+            print('kernel magic16',kernel[:16].hex())
+            print('kernel is gzip',kernel[:2]==b'\x1f\x8b')
+            if kernel[:2]==b'\x1f\x8b':
+              kd=gzip.decompress(kernel)
+              print('decompressed size',len(kd))
+              print('arm64 magic',kd[56:60], 'text_offset',hex(struct.unpack('<Q',kd[8:16])[0]), 'image_size',struct.unpack('<Q',kd[16:24])[0])
+              print('dtb count in decompressed kernel', kd.count(b'\xd0\x0d\xfe\xed'))
+            else:
+              print('arm64 magic',kernel[56:60] if len(kernel)>60 else None)
+            print('ramdisk magic',ramdisk[:4].hex(), 'gzip=',ramdisk[:2]==b'\x1f\x8b', 'lz4=',ramdisk[:4] in (b'\x04\x22\x4d\x18',b'\x02\x21\x4c\x18'))
+            print('dtb magic',dtb[:4].hex(),'dtb sha256',hashlib.sha256(dtb).hexdigest())
+            print('avb_footer_present', data.rfind(b'AVBf')!=-1)
+            print('---')
+          for p in ['flat/boot_stock_tkfidXM.img']:
+            if os.path.exists(p): analyze(p)
+          PY
+
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: stock-tkfidXM-boot
+          path: flat/*
+          if-no-files-found: error
