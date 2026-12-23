@@ -67,8 +67,14 @@ jobs:
 
           echo "== Extract DTB from final boot.img and show model/compatible =="
           python3 - <<'PY'
-          import struct, hashlib, os
-          path='out/boot.img'
+          import struct, hashlib, os, glob
+          candidates=['out/boot.img','workdir/tmp/partitions/boot.img']
+          path=next((c for c in candidates if os.path.exists(c)), None)
+          if not path:
+              g=glob.glob('workdir/**/boot.img', recursive=True)
+              path=g[0] if g else None
+          assert path, 'boot.img not found'
+          print('BOOT_IMG_PATH='+path)
           data=open(path,'rb').read()
           print('boot.img size', len(data))
           print('boot.img sha256', hashlib.sha256(data).hexdigest())
@@ -144,7 +150,12 @@ jobs:
               d['sha256']=hashlib.sha256(data).hexdigest()
               d['size']=len(data)
               return d
-          new=info('out/boot.img')
+                    import os,glob
+          candidates=['out/boot.img','workdir/tmp/partitions/boot.img']
+          path=next((c for c in candidates if os.path.exists(c)), None)
+          if not path:
+              g=glob.glob('workdir/**/boot.img', recursive=True); path=g[0] if g else None
+          new=info(path)
           print('NEW boot.img sha256:', new['sha256'])
           print('NEW boot.img size:', new['size'])
           print('header_version:', new['header_version'])
@@ -170,7 +181,9 @@ jobs:
         run: |
           set -euxo pipefail
           mkdir -p final
-          cp -av out/boot.img final/boot.img
+          BOOT_SRC="out/boot.img"
+          [ -f "$BOOT_SRC" ] || BOOT_SRC="workdir/tmp/partitions/boot.img"
+          cp -av "$BOOT_SRC" final/boot.img
           cp -av out/dtbo.img final/dtbo.img
           # include dtb for inspection
           KERNEL_OBJ="$(pwd)/workdir/downloads/KERNEL_OBJ"
