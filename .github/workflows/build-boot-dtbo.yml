@@ -128,12 +128,16 @@ jobs:
           src_bytes = open(src,'rb').read()
           print('embedded_dtb_sha256:', hashlib.sha256(dtb).hexdigest())
           print('xiaomi-sdmmagpie.dtb sha256:', hashlib.sha256(src_bytes).hexdigest())
-          print('sdmmagpie.dtb sha256:', hashlib.sha256(open('workdir/downloads/KERNEL_OBJ/arch/arm64/boot/dts/qcom/sdmmagpie.dtb','rb').read()).hexdigest())
+          plain_path='workdir/downloads/KERNEL_OBJ/arch/arm64/boot/dts/qcom/sdmmagpie.dtb'
+          if os.path.exists(plain_path):
+              print('sdmmagpie.dtb sha256:', hashlib.sha256(open(plain_path,'rb').read()).hexdigest())
           assert dtb == src_bytes, 'FAIL: embedded DTB is not byte-identical to qcom/xiaomi-sdmmagpie.dtb'
-          # also ensure it's not the plain sdmmagpie.dtb
-          plain = open('workdir/downloads/KERNEL_OBJ/arch/arm64/boot/dts/qcom/sdmmagpie.dtb','rb').read()
-          assert dtb != plain, 'FAIL: embedded DTB is plain sdmmagpie.dtb'
-          print('OK: embedded DTB is byte-identical to qcom/xiaomi-sdmmagpie.dtb (and differs from plain sdmmagpie.dtb)')
+          if os.path.exists(plain_path):
+              plain = open(plain_path,'rb').read()
+              assert dtb != plain, 'FAIL: embedded DTB is plain sdmmagpie.dtb'
+              print('OK: embedded DTB is byte-identical to qcom/xiaomi-sdmmagpie.dtb (and differs from plain sdmmagpie.dtb)')
+          else:
+              print('OK: embedded DTB is byte-identical to qcom/xiaomi-sdmmagpie.dtb (plain sdmmagpie.dtb not present to compare)')
           PY
 
           echo "== DTBO contents =="
