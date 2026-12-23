@@ -48,13 +48,13 @@ jobs:
           set -euxo pipefail
           mkdir -p zip/META-INF/com/google/android
           cp dist/boot.img zip/boot.img
-
-          cat > zip/META-INF/com/google/android/updater-script << 'EOF'
-#MAGISK
-EOF
-
-          cat > zip/META-INF/com/google/android/update-binary << 'SCRIPT'
-#!/sbin/sh
+          printf '#MAGISK\n' > zip/META-INF/com/google/android/updater-script
+          python3 - <<'PY'
+          import os
+          boot_sha = os.environ['BOOT_SHA256']
+          rootfs_sha = os.environ['ROOTFS_SHA256']
+          android_sha = os.environ['ANDROID_ROOTFS_SHA256']
+          script = r'''#!/sbin/sh
 # Ubuntu Touch (sweet, Halium 13) - locked 2-file /data layout installer
 # ONLY: check /data ext4, copy rootfs+android-rootfs from OTG to /data, flash boot.img.
 # FORBIDDEN: format/wipe, super, vbmeta, dtbo, recovery, userdata image.
@@ -124,8 +124,8 @@ ui_print "Found android-rootfs: $ANDROID_SRC"
 
 # 3) Verify sha256
 ui_print "[3/6] Verifying SHA256..."
-ROOTFS_EXPECTED="c728b34291a3bbadba56e5244e0faba47c87b3cbcf993595644b194a0059d159"
-ANDROID_EXPECTED="6385bd2a6f0b74274c7f7b35fd541e9fde3c53f3b690e59ae15ed6c25539f0a9"
+ROOTFS_EXPECTED="__ROOTFS_SHA__"
+ANDROID_EXPECTED="__ANDROID_SHA__"
 
 ROOTFS_ACTUAL="$(sha256sum "$ROOTFS_SRC" | awk '{print $1}')"
 [ "$ROOTFS_ACTUAL" = "$ROOTFS_EXPECTED" ] || abort "rootfs.img SHA256 mismatch. expected=$ROOTFS_EXPECTED actual=$ROOTFS_ACTUAL"
@@ -160,7 +160,7 @@ rm -f /tmp/sweet-boot.img
 unzip -p "$ZIPFILE" boot.img > /tmp/sweet-boot.img || abort "Failed to extract boot.img from zip"
 [ -s /tmp/sweet-boot.img ] || abort "Extracted boot.img is empty"
 BOOT_LOCAL_SHA="$(sha256sum /tmp/sweet-boot.img | awk '{print $1}')"
-[ "$BOOT_LOCAL_SHA" = "a2b94adb3fdf646d89f5ae2d5c18ae5ed955b574a9a7d894696a51a7935c8404" ] || abort "boot.img inside zip SHA256 mismatch: $BOOT_LOCAL_SHA"
+[ "$BOOT_LOCAL_SHA" = "__BOOT_SHA__" ] || abort "boot.img inside zip SHA256 mismatch: $BOOT_LOCAL_SHA"
 
 dd if=/tmp/sweet-boot.img of="$BOOT_PART" bs=4M || abort "dd failed writing boot.img to $BOOT_PART"
 sync
@@ -174,8 +174,10 @@ ui_print "NOT touched: super, vbmeta, dtbo, recovery, userdata image."
 ui_print "Reboot system now (do NOT format data)."
 ui_print "If AVB blocks boot, flash MIUI TKFIDXM vbmeta with --disable-verity --disable-verification."
 exit 0
-SCRIPT
-
+'''
+          script = script.replace('__ROOTFS_SHA__', rootfs_sha).replace('__ANDROID_SHA__', android_sha).replace('__BOOT_SHA__', boot_sha)
+          open('zip/META-INF/com/google/android/update-binary','w').write(script)
+          PY
           chmod 755 zip/META-INF/com/google/android/update-binary
           (cd zip && zip -r9 ../sweet-ut-halium13-installer.zip .)
           sha256sum sweet-ut-halium13-installer.zip | tee sweet-ut-halium13-installer.zip.sha256
