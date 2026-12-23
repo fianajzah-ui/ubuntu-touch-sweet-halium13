@@ -6,25 +6,40 @@ on:
 jobs:
   extract:
     runs-on: ubuntu-22.04
-    timeout-minutes: 60
+    timeout-minutes: 30
     steps:
       - name: Install deps
         run: sudo apt-get update && sudo apt-get install -y python3 curl ca-certificates
 
-      - name: Stream-extract boot.img/dtbo.img/vbmeta.img from fastboot ROM
+      - name: Stream-extract boot.img/dtbo.img/vbmeta.img from fastboot ROM (stop early)
         run: |
           set -euxo pipefail
-          URL="https://cdnorg.d.miui.com/V14.0.2.0.TKFIDXM/sweet_id_global_images_V14.0.2.0.TKFIDXM_20230321.0000.00_13.0_id_8e9aac828d.tgz"
-          mkdir -p out
-          # stream extract selected images (no full tgz stored)
-          curl -L --fail "$URL" | tar -xzv -C out --wildcards --no-anchored 'boot.img' 'dtbo.img' 'vbmeta.img' 2>&1 | tail -20
-          echo "== found =="
-          find out -type f -name '*.img' -ls
-          # flatten
-          mkdir -p flat
-          find out -type f -name 'boot.img' -exec cp -av {} flat/boot_stock_tkfidXM.img \;
-          find out -type f -name 'dtbo.img' -exec cp -av {} flat/dtbo_stock_tkfidXM.img \; || true
-          find out -type f -name 'vbmeta.img' -exec cp -av {} flat/vbmeta_stock_tkfidXM.img \; || true
+          python3 - <<'PY'
+          import tarfile, urllib.request, os, shutil
+          url = "https://cdnorg.d.miui.com/V14.0.2.0.TKFIDXM/sweet_id_global_images_V14.0.2.0.TKFIDXM_20230321.0000.00_13.0_id_8e9aac828d.tgz"
+          want = {'boot.img','dtbo.img','vbmeta.img'}
+          os.makedirs('flat', exist_ok=True)
+          req = urllib.request.Request(url, headers={'User-Agent':'curl/8.0'})
+          resp = urllib.request.urlopen(req, timeout=60)
+          # tarfile can stream from fileobj
+          found = set()
+          with tarfile.open(fileobj=resp, mode='r|gz') as tf:
+            for m in tf:
+              base = os.path.basename(m.name)
+              print('seen:', m.name, m.size, flush=True)
+              if base in want and m.isfile():
+                f = tf.extractfile(m)
+                out = os.path.join('flat', 'stock_' + base.replace('.img','') + '_tkfidxm.img')
+                with open(out,'wb') as o:
+                  shutil.copyfileobj(f, o, length=1024*1024)
+                print('EXTRACTED', base, '->', out, os.path.getsize(out), flush=True)
+                found.add(base)
+                if want.issubset(found):
+                  print('all found, stopping early', flush=True)
+                  break
+          print('found:', found)
+          assert 'boot.img' in found, 'boot.img not found'
+          PY
           ls -lh flat/
 
       - name: Analyze stock boot
@@ -48,6 +63,7 @@ jobs:
             print('header_version',d['header_version'],'page_size',ps)
             print('kernel_size',ks,'kernel_addr',hex(d['kernel_addr']))
             print('ramdisk_size',rs,'ramdisk_addr',hex(d['ramdisk_addr']))
+            print('second_size',ss,'second_addr',hex(d['second_addr']))
             print('dtb_size',dtb_size,'dtb_addr',hex(d['dtb_addr']))
             print('tags_addr',hex(d['tags_addr']))
             print('os_version',f'{A}.{B}.{C}','patch',f'{Y}-{M:02d}')
@@ -61,12 +77,41 @@ jobs:
               print('arm64 magic',kd[56:60], 'text_offset',hex(struct.unpack('<Q',kd[8:16])[0]), 'image_size',struct.unpack('<Q',kd[16:24])[0])
               print('dtb count in decompressed kernel', kd.count(b'\xd0\x0d\xfe\xed'))
             else:
-              print('arm64 magic',kernel[56:60] if len(kernel)>60 else None)
+              # check raw arm64
+              if len(kernel)>60:
+                print('arm64 magic',kernel[56:60], 'text_offset',hex(struct.unpack('<Q',kernel[8:16])[0]), 'image_size',struct.unpack('<Q',kernel[16:24])[0])
+              print('dtb count in raw kernel', kernel.count(b'\xd0\x0d\xfe\xed'))
             print('ramdisk magic',ramdisk[:4].hex(), 'gzip=',ramdisk[:2]==b'\x1f\x8b', 'lz4=',ramdisk[:4] in (b'\x04\x22\x4d\x18',b'\x02\x21\x4c\x18'))
             print('dtb magic',dtb[:4].hex(),'dtb sha256',hashlib.sha256(dtb).hexdigest())
+            # check model/compat from dtb
+            if dtb[:4]==b'\xd0\x0d\xfe\xed':
+              h=struct.unpack('>IIIIIIIIII', dtb[:40])
+              tot, off_struct, off_strings, off_mem, ver, last, bootcpu, sz_strings, sz_struct = h[1:]
+              strings=dtb[off_strings:off_strings+sz_strings]
+              def get_str(o):
+                end=strings.find(b'\x00',o); return strings[o:end]
+              p=off_struct
+              if struct.unpack('>I',dtb[p:p+4])[0]==1:
+                p+=4; end=dtb.find(b'\x00',p); p=end+1; p=(p+3)&~3
+                props={}
+                while True:
+                  token=struct.unpack('>I',dtb[p:p+4])[0]
+                  if token!=3: break
+                  plen,nameoff=struct.unpack('>II',dtb[p+4:p+12])
+                  pname=get_str(nameoff).decode('latin1','ignore')
+                  val=dtb[p+12:p+12+plen]; props[pname]=val
+                  p=p+12+plen; p=(p+3)&~3
+                for k in ['model','compatible','qcom,board-id','qcom,msm-id']:
+                  v=props.get(k)
+                  if v is None: continue
+                  if k in ('qcom,board-id','qcom,msm-id'):
+                    vals2=[hex(struct.unpack('>I',v[i:i+4])[0]) for i in range(0,len(v),4) if i+4<=len(v)]
+                    print('dtb prop',k,vals2)
+                  else:
+                    print('dtb prop',k, v.rstrip(b'\x00').decode('latin1','ignore'))
             print('avb_footer_present', data.rfind(b'AVBf')!=-1)
             print('---')
-          for p in ['flat/boot_stock_tkfidXM.img']:
+          for p in ['flat/stock_boot_tkfidxm.img']:
             if os.path.exists(p): analyze(p)
           PY
 
